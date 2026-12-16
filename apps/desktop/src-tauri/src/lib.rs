@@ -7,8 +7,10 @@ pub mod sidecar;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, State, WindowEvent,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use audio::{NativeAudioEngine, NativeRecordingResult};
@@ -36,6 +38,26 @@ const KNOWN_PROVIDERS: &[&str] = &[
     "voice_tts",
 ];
 
+const ORB_COMPACT_W: f64 = 220.0;
+const ORB_COMPACT_H: f64 = 216.0;
+const ORB_EXPANDED_W: f64 = 340.0;
+const ORB_EXPANDED_H: f64 = 420.0;
+
+#[derive(Debug, Clone)]
+pub struct OrbWindowLayoutState {
+    pub expanded: bool,
+    pub placement: String,
+}
+
+impl Default for OrbWindowLayoutState {
+    fn default() -> Self {
+        Self {
+            expanded: false,
+            placement: "above".into(),
+        }
+    }
+}
+
 pub struct AppRuntimeState {
     pub platform: Arc<dyn DesktopPlatform>,
     pub kill_switch: Arc<KillSwitch>,
@@ -45,6 +67,7 @@ pub struct AppRuntimeState {
     pub config: RwLock<MingorConfig>,
     pub http: reqwest::Client,
     pub pip_stream_active: Arc<AtomicBool>,
+    pub orb_layout: StdMutex<OrbWindowLayoutState>,
 }
 
 #[derive(Debug, Serialize)]
@@ -150,6 +173,91 @@ fn save_config(
     }
     let _ = app.emit("mingor://config-updated", &new_config);
     Ok(new_config)
+}
+
+#[tauri::command]
+fn sync_orb_window_layout(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+    expanded: bool,
+) -> Result<String, String> {
+    let mut layout = state.orb_layout.lock().map_err(|e| e.to_string())?;
+    if layout.expanded == expanded {
+        return Ok(layout.placement.clone());
+    }
+
+    let win = app
+        .get_webview_window("orb")
+        .ok_or_else(|| "Orb window not found".to_string())?;
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let pos = win.outer_position().map_err(|e| e.to_string())?;
+    let lx = pos.x as f64 / scale;
+    let ly = pos.y as f64 / scale;
+
+    let (mon_left, mon_top, mon_right, mon_bottom) = match win.current_monitor() {
+        Ok(Some(m)) => {
+            let ms = m.scale_factor();
+            let mp = m.position();
+            let msz = m.size();
+            let left = mp.x as f64 / ms;
+            let top = mp.y as f64 / ms;
+            (
+                left,
+                top,
+                left + msz.width as f64 / ms,
+                top + msz.height as f64 / ms,
+            )
+        }
+        _ => (0.0, 0.0, 1920.0, 1080.0),
+    };
+
+    let dx = (ORB_EXPANDED_W - ORB_COMPACT_W) / 2.0;
+    let dh = ORB_EXPANDED_H - ORB_COMPACT_H;
+
+    if expanded {
+        // Prefer expanding above the sprite so it stays visually anchored;
+        // if the sprite was dragged near the top edge, flip popovers below instead.
+        let can_expand_above = ly - dh >= mon_top + 28.0;
+        let (placement, raw_y) = if can_expand_above {
+            ("above".to_string(), ly - dh)
+        } else {
+            ("below".to_string(), ly)
+        };
+        let max_x = (mon_right - ORB_EXPANDED_W - 6.0).max(mon_left + 6.0);
+        let max_y = (mon_bottom - ORB_EXPANDED_H - 6.0).max(mon_top + 28.0);
+        let new_x = (lx - dx).clamp(mon_left + 6.0, max_x);
+        let new_y = raw_y.clamp(mon_top + 28.0, max_y);
+
+        let _ = win.set_size(Size::Logical(LogicalSize::new(
+            ORB_EXPANDED_W,
+            ORB_EXPANDED_H,
+        )));
+        let _ = win.set_position(Position::Logical(LogicalPosition::new(new_x, new_y)));
+
+        layout.expanded = true;
+        layout.placement = placement.clone();
+        Ok(placement)
+    } else {
+        let raw_y = if layout.placement == "above" {
+            ly + dh
+        } else {
+            ly
+        };
+        let max_x = (mon_right - ORB_COMPACT_W - 6.0).max(mon_left + 6.0);
+        let max_y = (mon_bottom - ORB_COMPACT_H - 6.0).max(mon_top + 28.0);
+        let new_x = (lx + dx).clamp(mon_left + 6.0, max_x);
+        let new_y = raw_y.clamp(mon_top + 28.0, max_y);
+
+        let _ = win.set_size(Size::Logical(LogicalSize::new(
+            ORB_COMPACT_W,
+            ORB_COMPACT_H,
+        )));
+        let _ = win.set_position(Position::Logical(LogicalPosition::new(new_x, new_y)));
+
+        layout.expanded = false;
+        layout.placement = "above".into();
+        Ok("above".into())
+    }
 }
 
 #[tauri::command]
@@ -948,6 +1056,7 @@ pub fn run() {
         config: RwLock::new(initial_cfg),
         http: reqwest::Client::new(),
         pip_stream_active: Arc::new(AtomicBool::new(false)),
+        orb_layout: StdMutex::new(OrbWindowLayoutState::default()),
     };
 
     let cmd_bar_shortcut: Option<Shortcut> = "CommandOrControl+Shift+Space".parse().ok();
@@ -1038,6 +1147,7 @@ pub fn run() {
             get_runtime_bootstrap,
             load_config,
             save_config,
+            sync_orb_window_layout,
             open_window,
             hide_window,
             toggle_command_bar,

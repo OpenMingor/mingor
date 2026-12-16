@@ -103,10 +103,20 @@ pre,
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-end;
-  padding: 12px 14px 14px;
+  justify-content: center;
+  padding: 6px 8px;
   gap: 8px;
   user-select: none;
+}
+
+.orb-window.expanded-above {
+  justify-content: flex-end;
+  padding: 10px 12px 8px;
+}
+
+.orb-window.expanded-below {
+  justify-content: flex-start;
+  padding: 8px 12px 10px;
 }
 
 /* Compact Obsidian Reply HUD Bubble */
@@ -162,17 +172,17 @@ pre,
 .hud-icon-actions {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
 .icon-ghost-btn {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -181,14 +191,27 @@ pre,
 }
 
 .icon-ghost-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #ffffff;
 }
 
 .icon-ghost-btn.active {
-  background: rgba(56, 189, 248, 0.14);
-  border-color: rgba(56, 189, 248, 0.35);
-  color: var(--accent-cyan);
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+}
+
+.icon-ghost-btn.close-btn {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #f8fafc;
+}
+
+.icon-ghost-btn.close-btn:hover {
+  background: rgba(239, 68, 68, 0.3);
+  border-color: rgba(248, 113, 113, 0.7);
+  color: #ffffff;
 }
 
 .floating-hud-body {

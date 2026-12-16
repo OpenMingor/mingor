@@ -183,6 +183,7 @@ export interface MicSessionCallbacks {
   onInterimTranscript?: (text: string) => void;
   onFinalTranscript: (text: string) => void;
   onBargeIn?: () => void;
+  onNativeCapturedNoStt?: (durationSec: string) => void;
   onInfo?: (message: string) => void;
   onError?: (message: string) => void;
 }
@@ -479,9 +480,14 @@ export class RealtimeMicCapture {
               callbacks?.onInfo?.("未识别到有效语音内容，请再试一次。");
             }
           } else {
-            callbacks?.onInfo?.(
-              `✓ 原生麦克风与声波极光球采集正常（已录 ${(rec.durationMs / 1000).toFixed(1)} 秒 16kHz WAV）！\n请打开「设置 → 操控与语音交互」，将 STT 切为 OpenAI / 硅基流动 SenseVoice / Groq 兼容模式，即可实现全链路语音转文字对话。`,
-            );
+            const secs = (rec.durationMs / 1000).toFixed(1);
+            if (callbacks?.onNativeCapturedNoStt) {
+              callbacks.onNativeCapturedNoStt(secs);
+            } else {
+              callbacks?.onInfo?.(
+                `✓ 原生麦克风与声波律动采集正常（已录 ${secs}s 16kHz WAV）。\n打开「设置 → 语音与灵体」，将 STT 切为 OpenAI / 硅基流动 SenseVoice / Groq 即可全链路语音对话。`,
+              );
+            }
           }
         } catch (err) {
           callbacks?.onError?.(err instanceof Error ? err.message : String(err));

@@ -16,16 +16,16 @@
         "label": "orb",
         "title": "Mingor",
         "url": "index.html?window=orb",
-        "width": 340,
-        "height": 420,
+        "width": 220,
+        "height": 216,
         "resizable": false,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
         "shadow": false,
         "center": false,
-        "x": 1000,
-        "y": 420
+        "x": 1060,
+        "y": 540
       },
       {
         "label": "command-bar",

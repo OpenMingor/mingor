@@ -67,6 +67,14 @@ export async function saveAppConfig(cfg: MingorConfig): Promise<MingorConfig> {
   return invoke<MingorConfig>("save_config", { newConfig: cfg });
 }
 
+export async function syncOrbWindowLayout(
+  expanded: boolean,
+): Promise<"above" | "below"> {
+  if (!isTauriRuntime()) return "above";
+  const res = await invoke<string>("sync_orb_window_layout", { expanded });
+  return res === "below" ? "below" : "above";
+}
+
 export async function openDesktopWindow(
   label: "orb" | "command-bar" | "pip-stage" | "settings",
 ): Promise<void> {
