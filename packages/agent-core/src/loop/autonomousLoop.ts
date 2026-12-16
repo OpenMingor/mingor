@@ -47,37 +47,142 @@ const AGENT_LOOP_SYSTEM_PROMPT = [
   "- fs.delete_file { path }",
   "- shell.exec { program, args[] }",
   "Best practices: For native desktop software tasks, call desktop.inspect_ui first to obtain exact button/input (nx, ny) coordinates before desktop.click / desktop.type. You may batch 1 to 4 sequential tools in one turn.",
-  "If you need to invoke 1 to 4 sequential tools, emit ONLY a <mingor_actions>[{\"tool\":\"...\",\"params\":{...}}]</mingor_actions> block.",
+  "If you need to invoke 1 to 4 sequential tools, emit ONLY a <mingor_actions>[{\"tool\":\"...\",\"params\":{...}}]</mingor_actions> block. NEVER output <｜DSML｜...> or other XML function-call wrappers.",
   "When you have enough information to answer the user (or if OS permission / user takeover requires stopping), reply directly in natural language without <mingor_actions>.",
 ].join("\n");
 
-export function parsePlannedActions(rawText: string): PlannedAction[] {
-  const match = rawText.match(/<mingor_actions>([\s\S]*?)<\/mingor_actions>/i);
-  if (!match?.[1]) return [];
-  try {
-    const parsed = JSON.parse(match[1].trim()) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    const actions: PlannedAction[] = [];
-    for (const item of parsed.slice(0, MAX_BATCH_ACTIONS)) {
-      if (
-        item &&
-        typeof item === "object" &&
-        typeof (item as { tool?: unknown }).tool === "string"
-      ) {
-        const rec = item as { tool: string; params?: unknown };
-        actions.push({
-          tool: rec.tool.trim(),
-          params:
-            rec.params && typeof rec.params === "object"
-              ? (rec.params as Record<string, unknown>)
-              : {},
-        });
+function parseLooseParamValue(raw: string, forceString: boolean): unknown {
+  const trimmed = raw.trim();
+  if (forceString) return trimmed;
+  if (
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
+    trimmed === "true" ||
+    trimmed === "false" ||
+    trimmed === "null" ||
+    /^-?\d+(\.\d+)?$/.test(trimmed)
+  ) {
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+function normalizeParsedActionItem(item: unknown): PlannedAction | null {
+  if (!item || typeof item !== "object") return null;
+  const rec = item as {
+    tool?: unknown;
+    name?: unknown;
+    params?: unknown;
+    arguments?: unknown;
+  };
+  const rawName = typeof rec.tool === "string" ? rec.tool : rec.name;
+  if (typeof rawName !== "string" || !rawName.trim()) return null;
+
+  let rawParams = rec.params ?? rec.arguments;
+  if (typeof rawParams === "string") {
+    try {
+      rawParams = JSON.parse(rawParams) as unknown;
+    } catch {
+      rawParams = {};
+    }
+  }
+  return {
+    tool: rawName.trim(),
+    params:
+      rawParams && typeof rawParams === "object" && !Array.isArray(rawParams)
+        ? (rawParams as Record<string, unknown>)
+        : {},
+  };
+}
+
+function parseDsmlActions(rawText: string): PlannedAction[] {
+  const invokeRegex =
+    /<[｜|]+\s*DSML\s*[｜|]+\s*invoke\s+name=["']([^"']+)["'][^>]*>([\s\S]*?)<\/[｜|]+\s*DSML\s*[｜|]+\s*invoke\s*>/gi;
+  const paramRegex =
+    /<[｜|]+\s*DSML\s*[｜|]+\s*parameter\s+name=["']([^"']+)["']([^>]*)>([\s\S]*?)<\/[｜|]+\s*DSML\s*[｜|]+\s*parameter\s*>/gi;
+
+  const actions: PlannedAction[] = [];
+  for (const inv of rawText.matchAll(invokeRegex)) {
+    if (actions.length >= MAX_BATCH_ACTIONS) break;
+    const toolName = (inv[1] ?? "").trim();
+    const body = inv[2] ?? "";
+    if (!toolName) continue;
+
+    const collected: Record<string, unknown> = {};
+    let paramCount = 0;
+    for (const pm of body.matchAll(paramRegex)) {
+      const pName = (pm[1] ?? "").trim();
+      const attrs = pm[2] ?? "";
+      const pValRaw = pm[3] ?? "";
+      if (!pName) continue;
+      paramCount += 1;
+      const isExplicitString = /string\s*=\s*["']true["']/i.test(attrs);
+      collected[pName] = parseLooseParamValue(pValRaw, isExplicitString);
+    }
+
+    let finalParams = collected;
+    if (paramCount === 1) {
+      const wrapped = collected["params"] ?? collected["arguments"];
+      if (wrapped && typeof wrapped === "object" && !Array.isArray(wrapped)) {
+        finalParams = wrapped as Record<string, unknown>;
       }
     }
-    return actions;
-  } catch {
-    return [];
+
+    actions.push({ tool: toolName, params: finalParams });
   }
+  return actions;
+}
+
+function parseXmlToolCalls(rawText: string): PlannedAction[] {
+  const regex = /<tool_call>([\s\S]*?)<\/tool_call>/gi;
+  const actions: PlannedAction[] = [];
+  for (const match of rawText.matchAll(regex)) {
+    if (actions.length >= MAX_BATCH_ACTIONS) break;
+    try {
+      const parsed = JSON.parse((match[1] ?? "").trim()) as unknown;
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      for (const it of items) {
+        if (actions.length >= MAX_BATCH_ACTIONS) break;
+        const norm = normalizeParsedActionItem(it);
+        if (norm) actions.push(norm);
+      }
+    } catch {
+      // ignore malformed block
+    }
+  }
+  return actions;
+}
+
+export function parsePlannedActions(rawText: string): PlannedAction[] {
+  // 1. Primary Mingor action block: <mingor_actions>[...]</mingor_actions>
+  const match = rawText.match(/<mingor_actions>([\s\S]*?)<\/mingor_actions>/i);
+  if (match?.[1]) {
+    try {
+      const parsed = JSON.parse(match[1].trim()) as unknown;
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      const actions: PlannedAction[] = [];
+      for (const item of items.slice(0, MAX_BATCH_ACTIONS)) {
+        const norm = normalizeParsedActionItem(item);
+        if (norm) actions.push(norm);
+      }
+      if (actions.length > 0) return actions;
+    } catch {
+      // Fall through to alternative parsers
+    }
+  }
+
+  // 2. DeepSeek native DSML tool call blocks (<｜DSML｜invoke ...> / <｜｜DSML｜｜ invoke ...>)
+  const dsmlActions = parseDsmlActions(rawText);
+  if (dsmlActions.length > 0) {
+    return dsmlActions;
+  }
+
+  // 3. Common open-model <tool_call>{...}</tool_call> blocks
+  return parseXmlToolCalls(rawText);
 }
 
 export interface HostDesktopActionResult {

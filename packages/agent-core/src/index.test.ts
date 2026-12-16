@@ -16,6 +16,7 @@ import {
   SteerableTaskQueue,
   UnifiedLlmClient,
   buildDesktopAwareSystemPrompt,
+  parsePlannedActions,
   startAuthenticatedSidecar,
   verifySidecarToken,
 } from "./index.js";
@@ -962,5 +963,32 @@ describe("@mingor/agent-core", () => {
       .map((e) => String(e["text"]))
       .join("");
     expect(finalReply).toContain("已在备忘录中点击「新建」按钮。");
+  });
+
+  it("parses DeepSeek native DSML tool calls (wrapped params & flat params) and <tool_call> blocks", () => {
+    const deepseekWrapped = `
+<｜｜DSML｜｜ calls>
+<｜｜DSML｜｜ invoke name="desktop.launch_app">
+<｜｜DSML｜｜ parameter name="params" string="false">{"appName": "Notes"}</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+<｜DSML｜invoke name="desktop.hotkey">
+<｜DSML｜parameter name="modifiers" string="false">["cmd"]</｜DSML｜parameter>
+<｜DSML｜parameter name="key" string="true">n</｜DSML｜parameter>
+<｜DSML｜parameter name="targetApp" string="true">Notes</｜DSML｜parameter>
+</｜DSML｜invoke>
+</｜｜DSML｜｜ calls>
+`;
+    expect(parsePlannedActions(deepseekWrapped)).toEqual([
+      { tool: "desktop.launch_app", params: { appName: "Notes" } },
+      {
+        tool: "desktop.hotkey",
+        params: { modifiers: ["cmd"], key: "n", targetApp: "Notes" },
+      },
+    ]);
+
+    const xmlCall = `<tool_call>{"name":"desktop.click","arguments":{"nx":0.5,"ny":0.4}}</tool_call>`;
+    expect(parsePlannedActions(xmlCall)).toEqual([
+      { tool: "desktop.click", params: { nx: 0.5, ny: 0.4 } },
+    ]);
   });
 });

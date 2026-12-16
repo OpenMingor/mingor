@@ -735,6 +735,11 @@ async fn resolve_tool_approval(
     action_id: String,
     approved: bool,
 ) -> Result<bool, String> {
+    if approved {
+        // User moved the mouse to click "Approve" on Mingor's own popover; reset
+        // cursor baseline so the approved action is not mistaken for manual takeover.
+        state.takeover.reset();
+    }
     let endpoint = state.sidecar.get_or_spawn().await?;
     let res = state
         .http
