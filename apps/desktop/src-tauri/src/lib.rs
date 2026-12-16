@@ -555,14 +555,25 @@ pub struct VoiceSynthesizeResponse {
     pub latency_ms: u64,
 }
 
+fn is_loopback_url(url: Option<&str>) -> bool {
+    let Some(u) = url else {
+        return false;
+    };
+    let lower = u.trim().to_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+}
+
 fn load_voice_key_or_default(
     dedicated_slot: &str,
     default_provider: &str,
+    service_url: Option<&str>,
 ) -> Result<Option<String>, String> {
     if let Some(key) = security::secret_store::load_api_key(dedicated_slot)? {
         return Ok(Some(key));
     }
-    if default_provider == "ollama" {
+    if is_loopback_url(service_url) || default_provider == "ollama" {
         return Ok(None);
     }
     security::secret_store::load_api_key(default_provider)
@@ -590,8 +601,11 @@ async fn transcribe_voice(
     mime_type: String,
 ) -> Result<VoiceTranscribeResponse, String> {
     let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
-    let api_key =
-        load_voice_key_or_default("voice_stt", &cfg.model_routing.default_profile.provider_id)?;
+    let api_key = load_voice_key_or_default(
+        "voice_stt",
+        &cfg.model_routing.default_profile.provider_id,
+        cfg.voice_engine.stt_base_url.as_deref(),
+    )?;
     let endpoint = state.sidecar.get_or_spawn().await?;
 
     let res = state
@@ -627,8 +641,11 @@ async fn synthesize_voice(
     text: String,
 ) -> Result<VoiceSynthesizeResponse, String> {
     let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
-    let api_key =
-        load_voice_key_or_default("voice_tts", &cfg.model_routing.default_profile.provider_id)?;
+    let api_key = load_voice_key_or_default(
+        "voice_tts",
+        &cfg.model_routing.default_profile.provider_id,
+        cfg.voice_engine.tts_base_url.as_deref(),
+    )?;
     let endpoint = state.sidecar.get_or_spawn().await?;
 
     let res = state

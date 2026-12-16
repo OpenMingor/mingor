@@ -113,6 +113,8 @@ export interface UiMessages {
     ttsSystem: string;
     sttKeyConfigured: string;
     sttKeyPlaceholder: string;
+    ttsKeyConfigured: string;
+    ttsKeyPlaceholder: string;
   };
   mcp: {
     title: string;
@@ -140,6 +142,10 @@ export interface UiMessages {
     screenPurpose: string;
     accessPurpose: string;
     grantTip: string;
+    approvalPolicyTitle: string;
+    approvalPolicySub: string;
+    approvalAlwaysAsk: string;
+    approvalAutoAllow: string;
     blacklistTitle: string;
     blacklistPlaceholder: string;
     add: string;
@@ -196,6 +202,12 @@ export interface UiMessages {
     nativeAudioReadyBody: (secs: string) => string;
     voiceTipTitle: string;
     tooltip: string;
+    thinkingLabel: string;
+    actingLabel: string;
+    stepsCompleted: (n: number) => string;
+    expandTrace: string;
+    collapseTrace: string;
+    quickReply: string;
   };
   commandBar: {
     placeholder: string;
@@ -332,6 +344,8 @@ const ZH_CN: UiMessages = {
     ttsSystem: "系统朗读",
     sttKeyConfigured: "专用 STT Key 已配置",
     sttKeyPlaceholder: "可选：专用 STT API Key",
+    ttsKeyConfigured: "专用 TTS Key 已配置",
+    ttsKeyPlaceholder: "可选：专用 TTS Key（本地服务可留空）",
   },
   mcp: {
     title: "MCP 与技能",
@@ -359,6 +373,10 @@ const ZH_CN: UiMessages = {
     screenPurpose: "窗口标题与看屏",
     accessPurpose: "本机软件操控",
     grantTip: "勾完屏幕录制需重启应用生效；开发态请勾选启动它的终端/IDE。",
+    approvalPolicyTitle: "操控审批策略",
+    approvalPolicySub: "常规点击/输入/快捷键弹窗控制（红灯高危指令仍强制拦截）",
+    approvalAlwaysAsk: "每次询问",
+    approvalAutoAllow: "总是允许",
     blacklistTitle: "隐私黑名单",
     blacklistPlaceholder: "应用名 (如 WeChat / 1Password)",
     add: "添加",
@@ -416,6 +434,12 @@ const ZH_CN: UiMessages = {
       `✓ 原生麦克风与声波律动采集正常（已录 ${secs}s 16kHz WAV）。\n打开「设置 → 语音与灵体」，将 STT 切为 OpenAI / 硅基流动 SenseVoice / Groq 即可全链路语音对话。`,
     voiceTipTitle: "语音提示",
     tooltip: "单击语音 · 拖动移动 · 双击指令 · 右键菜单",
+    thinkingLabel: "正在思考...",
+    actingLabel: "正在执行...",
+    stepsCompleted: (n) => `执行过程 (${n} 步)`,
+    expandTrace: "展开完整过程",
+    collapseTrace: "收起为单行",
+    quickReply: "继续回复",
   },
   commandBar: {
     placeholder: "输入指令或直接粘贴截图...（回车发送，Shift+回车换行）",
@@ -552,6 +576,8 @@ const EN_US: UiMessages = {
     ttsSystem: "System",
     sttKeyConfigured: "Dedicated STT Key saved",
     sttKeyPlaceholder: "Optional: Dedicated STT API Key",
+    ttsKeyConfigured: "Dedicated TTS Key saved",
+    ttsKeyPlaceholder: "Optional: Dedicated TTS Key (blank for local)",
   },
   mcp: {
     title: "MCP & Skills",
@@ -579,6 +605,10 @@ const EN_US: UiMessages = {
     screenPurpose: "Window titles & screen view",
     accessPurpose: "Native app control",
     grantTip: "Screen Recording takes effect after relaunch; in dev mode also grant your terminal/IDE.",
+    approvalPolicyTitle: "Action Approval",
+    approvalPolicySub: "Routine click/type/hotkey prompt policy (red-line rules still block)",
+    approvalAlwaysAsk: "Always Ask",
+    approvalAutoAllow: "Always Allow",
     blacklistTitle: "Privacy Blacklist",
     blacklistPlaceholder: "App name (e.g. 1Password)",
     add: "Add",
@@ -636,6 +666,12 @@ const EN_US: UiMessages = {
       `✓ Native mic & spectrum verified (${secs}s 16kHz WAV).\nOpen Settings → Voice & Companion and switch STT to OpenAI / SenseVoice / Groq for full voice chat.`,
     voiceTipTitle: "Voice Notice",
     tooltip: "Click to talk · Drag to move · Double-click command · Right-click menu",
+    thinkingLabel: "Thinking...",
+    actingLabel: "Executing...",
+    stepsCompleted: (n) => `Trace (${n} steps)`,
+    expandTrace: "Expand trace",
+    collapseTrace: "Collapse",
+    quickReply: "Reply",
   },
   commandBar: {
     placeholder: "Ask Mingor or paste a screenshot... (Enter to send)",
@@ -772,6 +808,8 @@ const JA_JP: UiMessages = {
     ttsSystem: "システム",
     sttKeyConfigured: "専用 STT キー保存済み",
     sttKeyPlaceholder: "任意：専用 STT API Key",
+    ttsKeyConfigured: "専用 TTS キー保存済み",
+    ttsKeyPlaceholder: "任意：専用 TTS API Key（ローカルは空欄）",
   },
   mcp: {
     title: "MCP とスキル",
@@ -799,6 +837,10 @@ const JA_JP: UiMessages = {
     screenPurpose: "ウィンドウ取得と画面確認",
     accessPurpose: "ネイティブアプリ操作",
     grantTip: "画面収録は再起動後に反映されます。開発時は起動元のターミナル/IDEも許可してください。",
+    approvalPolicyTitle: "操作の承認ポリシー",
+    approvalPolicySub: "通常操作の承認ポップアップ設定（危険コマンドは常にブロック）",
+    approvalAlwaysAsk: "毎回確認",
+    approvalAutoAllow: "常に許可",
     blacklistTitle: "プライバシー保護対象",
     blacklistPlaceholder: "アプリ名 (例: 1Password)",
     add: "追加",
@@ -856,6 +898,12 @@ const JA_JP: UiMessages = {
       `✓ ネイティブマイク収音OK（${secs}秒 16kHz WAV）。\n「設定 → 音声とコンパニオン」で STT を OpenAI / SenseVoice / Groq に切り替えると音声対話が使えます。`,
     voiceTipTitle: "音声通知",
     tooltip: "クリックで音声 · ドラッグで移動 · ダブルクリックで入力 · 右クリックメニュー",
+    thinkingLabel: "思考中...",
+    actingLabel: "実行中...",
+    stepsCompleted: (n) => `実行ログ (${n} 件)`,
+    expandTrace: "詳細を展開",
+    collapseTrace: "1行に折りたたむ",
+    quickReply: "続けて指示",
   },
   commandBar: {
     placeholder: "指示を入力または画像を貼り付け... (Enter で送信)",

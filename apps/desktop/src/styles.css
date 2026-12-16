@@ -225,6 +225,131 @@ pre,
   user-select: text;
 }
 
+.floating-hud.compact-result {
+  max-height: 184px;
+  padding: 9px 11px;
+}
+
+/* Unobtrusive Single-Line Thinking & Execution Ticker Pill above Companion */
+.process-ticker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 288px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(13, 16, 23, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.45),
+    0 0 14px rgba(56, 189, 248, 0.12);
+  backdrop-filter: blur(18px);
+  transition: all 0.16s ease;
+  animation: fadeSlideUp 0.15s ease-out;
+}
+
+.process-ticker-pill:hover {
+  border-color: rgba(56, 189, 248, 0.56);
+  background: rgba(17, 22, 32, 0.96);
+}
+
+.ticker-pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+  animation: tickerPulse 1.3s ease-in-out infinite;
+}
+
+.ticker-line-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ticker-step-count {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.15);
+  color: #7dd3fc;
+}
+
+.ticker-chevron {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.trace-toggle-chip {
+  flex-shrink: 0;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.trace-toggle-chip:hover {
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #ffffff;
+}
+
+.trace-drawer-card {
+  max-height: 170px;
+}
+
+.trace-lines-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 112px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #94a3b8;
+}
+
+.trace-lines-list.embedded {
+  margin-bottom: 7px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.trace-line-item {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@keyframes tickerPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
 /* Raw Mechanical Parameter Approval Card (Direction B Amber Precision) */
 .approval-popover {
   width: 100%;

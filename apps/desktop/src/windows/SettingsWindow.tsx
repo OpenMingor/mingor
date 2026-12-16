@@ -5,6 +5,7 @@ import {
   createBudgetPolicyForPreset,
   createDefaultConfig,
   getProviderPreset,
+  type ActionApprovalPolicy,
   type AppLanguage,
   type AuditEntry,
   type CostPreset,
@@ -104,6 +105,7 @@ export function SettingsWindow(): React.ReactElement {
   const [configuredKeys, setConfiguredKeys] = useState<string[]>([]);
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [voiceSttKeyDraft, setVoiceSttKeyDraft] = useState("");
+  const [voiceTtsKeyDraft, setVoiceTtsKeyDraft] = useState("");
   const [statusBanner, setStatusBanner] = useState<string>("");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResponse | null>(
@@ -1518,6 +1520,147 @@ export function SettingsWindow(): React.ReactElement {
                   </div>
                 </div>
               )}
+
+              {config.voiceEngine.ttsMode === "openai_compatible" && (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 10,
+                    paddingTop: 8,
+                    borderTop: "1px solid var(--border-hairline)",
+                  }}
+                >
+                  <div className="chip-wrap">
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() =>
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            ttsBaseUrl: "https://api.siliconflow.cn/v1",
+                            ttsModel: "FunAudioLLM/CosyVoice2-0.5B",
+                            ttsVoice: "FunAudioLLM/CosyVoice2-0.5B:alex",
+                          },
+                        })
+                      }
+                    >
+                      SiliconFlow CosyVoice
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() =>
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            ttsBaseUrl: "https://api.openai.com/v1",
+                            ttsModel: "tts-1",
+                            ttsVoice: "alloy",
+                          },
+                        })
+                      }
+                    >
+                      OpenAI TTS
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() =>
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            ttsBaseUrl: "http://127.0.0.1:8880/v1",
+                            ttsModel: "kokoro",
+                            ttsVoice: "zf_xiaoxiao",
+                          },
+                        })
+                      }
+                    >
+                      Local TTS (127.0.0.1)
+                    </button>
+                  </div>
+                  <div className="two-col-grid">
+                    <input
+                      className="obs-input mono"
+                      value={config.voiceEngine.ttsBaseUrl ?? ""}
+                      onChange={(e) =>
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            ttsBaseUrl: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="TTS Base URL (e.g. http://127.0.0.1:8880/v1)"
+                    />
+                    <input
+                      className="obs-input mono"
+                      value={config.voiceEngine.ttsModel}
+                      onChange={(e) =>
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            ttsModel: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="TTS Model ID"
+                    />
+                  </div>
+                  <div className="two-col-grid">
+                    <input
+                      className="obs-input mono"
+                      value={config.voiceEngine.ttsVoice}
+                      onChange={(e) =>
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            ttsVoice: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="Voice ID (e.g. alloy / zf_xiaoxiao)"
+                    />
+                    <div className="input-action-row">
+                      <input
+                        type="password"
+                        className="obs-input mono"
+                        value={voiceTtsKeyDraft}
+                        onChange={(e) => setVoiceTtsKeyDraft(e.target.value)}
+                        placeholder={
+                          configuredKeys.includes("voice_tts")
+                            ? msg.companion.ttsKeyConfigured
+                            : msg.companion.ttsKeyPlaceholder
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={async () => {
+                          if (!voiceTtsKeyDraft.trim()) return;
+                          await saveProviderSecret(
+                            "voice_tts",
+                            voiceTtsKeyDraft.trim(),
+                          );
+                          setVoiceTtsKeyDraft("");
+                          setConfiguredKeys(await listConfiguredProviders());
+                          setStatusBanner(msg.companion.ttsKeyConfigured);
+                        }}
+                      >
+                        {msg.models.save}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -1734,6 +1877,43 @@ export function SettingsWindow(): React.ReactElement {
               {missingPermissionsCount > 0 && (
                 <div className="hint-text">{msg.security.grantTip}</div>
               )}
+            </div>
+
+            <div className="obs-card">
+              <div className="control-list">
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">
+                      {msg.security.approvalPolicyTitle}
+                    </span>
+                    <span className="control-sub">
+                      {msg.security.approvalPolicySub}
+                    </span>
+                  </div>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["always_ask", msg.security.approvalAlwaysAsk],
+                        ["auto_allow", msg.security.approvalAutoAllow],
+                      ] as Array<[ActionApprovalPolicy, string]>
+                    ).map(([policy, label]) => (
+                      <button
+                        key={policy}
+                        type="button"
+                        className={`seg-btn ${(config.actionApprovalPolicy ?? "always_ask") === policy ? "active" : ""}`}
+                        onClick={() =>
+                          void persistConfig(
+                            { ...config, actionApprovalPolicy: policy },
+                            label,
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div className="obs-card">

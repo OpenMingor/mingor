@@ -62,6 +62,55 @@ const QUICK_SKIN_IDS = [
   "minimal-halo",
 ] as const;
 
+function splitThinkingAndAnswer(raw: string): {
+  thinking: string;
+  answer: string;
+  inThink: boolean;
+} {
+  let thinking = "";
+  let answer = "";
+  let inThink = false;
+  let cursor = 0;
+
+  while (cursor < raw.length) {
+    if (!inThink) {
+      const openIdx = raw.indexOf("<think>", cursor);
+      if (openIdx === -1) {
+        answer += raw.slice(cursor);
+        break;
+      }
+      answer += raw.slice(cursor, openIdx);
+      cursor = openIdx + 7;
+      inThink = true;
+    } else {
+      const closeIdx = raw.indexOf("</think>", cursor);
+      if (closeIdx === -1) {
+        thinking += raw.slice(cursor);
+        break;
+      }
+      thinking += raw.slice(cursor, closeIdx);
+      cursor = closeIdx + 8;
+      inThink = false;
+    }
+  }
+
+  return {
+    thinking: thinking.trim(),
+    answer: answer.replace(/^\s+/, ""),
+    inThink,
+  };
+}
+
+function shouldAutoSpeakReply(
+  cfg: MingorConfig,
+  lastChannel: "voice" | "text",
+): boolean {
+  if (cfg.outputMode === "silent_hud") return false;
+  if (cfg.outputMode === "voice_first") return true;
+  if (cfg.voiceEngine.ttsMode === "openai_compatible") return true;
+  return cfg.outputMode === "smart_follow" && lastChannel === "voice";
+}
+
 export function OrbWindow(): React.ReactElement {
   const registry = useMemo(() => createDefaultOrbRegistry(), []);
   const themes = useMemo(() => registry.list(), [registry]);
@@ -77,6 +126,9 @@ export function OrbWindow(): React.ReactElement {
   const [hudMeta, setHudMeta] = useState<string>("");
   const [hudPinned, setHudPinned] = useState(false);
   const [showHud, setShowHud] = useState(false);
+  const [processLine, setProcessLine] = useState<string>("");
+  const [traceLines, setTraceLines] = useState<string[]>([]);
+  const [traceExpanded, setTraceExpanded] = useState(false);
   const [dockHovered, setDockHovered] = useState(false);
   const [idleAsleep, setIdleAsleep] = useState(false);
   const [popoverPlacement, setPopoverPlacement] = useState<"above" | "below">(
@@ -134,10 +186,14 @@ export function OrbWindow(): React.ReactElement {
 
   const lastTurnChannelRef = useRef<"voice" | "text">("text");
   const activeTurnIdRef = useRef<string | null>(null);
-  const showingToolStatusRef = useRef<boolean>(false);
+  const rawAnswerStreamRef = useRef<string>("");
+  const spokenAnswerLenRef = useRef<number>(0);
 
   const hasExpandedOverlay =
-    Boolean(pendingApproval) || showHud || Boolean(contextMenu);
+    Boolean(pendingApproval) ||
+    showHud ||
+    Boolean(contextMenu) ||
+    Boolean(processLine);
 
   // Dynamically grow/shrink the native frameless orb window so dragging up is
   // never blocked by an invisible empty area hitting the OS top menu bar,
@@ -228,8 +284,10 @@ export function OrbWindow(): React.ReactElement {
         },
         onFinalTranscript: (finalText) => {
           setOrbState("thinking");
-          setHudMeta("THINKING");
-          setHudText(finalText);
+          setShowHud(false);
+          setTraceExpanded(false);
+          setTraceLines([`🎤 ${finalText}`]);
+          setProcessLine(msgRef.current.orb.thinkingLabel);
           lastTurnChannelRef.current = "voice";
           void submitUserTurn(
             {
@@ -320,6 +378,13 @@ export function OrbWindow(): React.ReactElement {
         listenOrbState((st) => {
           if (st !== "idle") wakeCompanion();
           setOrbState(st);
+          if (st === "thinking") {
+            setProcessLine((prev) => prev || msgRef.current.orb.thinkingLabel);
+          } else if (st === "acting") {
+            setProcessLine((prev) => prev || msgRef.current.orb.actingLabel);
+          } else if (st === "idle") {
+            setProcessLine("");
+          }
         }),
       ),
       subscribeAsync(() =>
@@ -355,13 +420,18 @@ export function OrbWindow(): React.ReactElement {
         listenChatStream((evt: ChatStreamEvent) => {
           wakeCompanion();
           const cfg = configRef.current;
-          const shouldSpeak =
-            cfg.outputMode === "voice_first" ||
-            (cfg.outputMode === "smart_follow" &&
-              lastTurnChannelRef.current === "voice");
+          const shouldSpeak = shouldAutoSpeakReply(
+            cfg,
+            lastTurnChannelRef.current,
+          );
 
           if (evt.type === "tier0_hit") {
             activeTurnIdRef.current = evt.turnId;
+            rawAnswerStreamRef.current = "";
+            spokenAnswerLenRef.current = 0;
+            setProcessLine("");
+            setTraceLines([`⚡ ${evt.actionLabel} (${evt.latencyMs}ms)`]);
+            setTraceExpanded(false);
             setHudText("");
             setHudMeta(`TIER-0 · ${evt.latencyMs}ms · 0 tok`);
             setShowHud(true);
@@ -392,55 +462,88 @@ export function OrbWindow(): React.ReactElement {
             });
           } else if (evt.type === "tool_call") {
             setOrbState("acting");
-            showingToolStatusRef.current = true;
             const paramPreview = Object.entries(evt.rawMechanicalParams)
               .slice(0, 2)
               .map(([k, v]) => `${k}=${v}`)
               .join(" ");
-            setHudMeta(`ACTING · ${evt.toolName}`);
-            setHudText(
-              `⚡ ${evt.toolName}${paramPreview ? ` (${paramPreview})` : ""}`,
-            );
-            setShowHud(true);
+            const entry = `⚡ ${evt.toolName}${paramPreview ? ` (${paramPreview})` : ""}`;
+            // Keep thinking/execution tucked in the unobtrusive single-line pill
+            setShowHud(false);
+            setProcessLine(entry);
+            setTraceLines((prev) => [...prev.slice(-14), entry]);
             if (evt.toolName.startsWith("browser.")) {
               void openDesktopWindow("pip-stage");
             }
           } else if (evt.type === "tool_result") {
             setPendingApproval(null);
-            showingToolStatusRef.current = true;
-            setHudMeta(`${evt.ok ? "PASSED" : "BLOCKED"} · ${evt.toolName}`);
-            setHudText(evt.summary);
-            setShowHud(true);
+            const prefix = evt.ok ? "✓" : "✕";
+            const oneLine = evt.summary.replace(/\s+/g, " ").trim().slice(0, 96);
+            setProcessLine(`${prefix} ${evt.toolName} · ${oneLine}`);
+            setTraceLines((prev) => [
+              ...prev.slice(-14),
+              `${prefix} ${evt.toolName}: ${evt.summary.slice(0, 200)}`,
+            ]);
           } else if (evt.type === "route") {
             activeTurnIdRef.current = evt.turnId;
-            showingToolStatusRef.current = false;
+            rawAnswerStreamRef.current = "";
+            spokenAnswerLenRef.current = 0;
             ttsRef.current?.stop();
             setHudText("");
-            setHudMeta(`${evt.modelUsed} · ${evt.target}`);
-            setShowHud(true);
+            setHudMeta(`${evt.modelUsed}`);
+            setShowHud(false);
+            setTraceExpanded(false);
+            setTraceLines([`→ ${evt.modelUsed} (${evt.target})`]);
+            setProcessLine(msgRef.current.orb.thinkingLabel);
             if (evt.target === "virtual_browser") {
               void openDesktopWindow("pip-stage");
             }
           } else if (evt.type === "delta") {
-            const resetFromToolStatus = showingToolStatusRef.current;
-            showingToolStatusRef.current = false;
             if (
-              resetFromToolStatus ||
-              (activeTurnIdRef.current &&
-                evt.turnId &&
-                evt.turnId !== activeTurnIdRef.current)
+              activeTurnIdRef.current &&
+              evt.turnId &&
+              evt.turnId !== activeTurnIdRef.current
             ) {
-              if (evt.turnId) activeTurnIdRef.current = evt.turnId;
-              setHudText(evt.text);
+              activeTurnIdRef.current = evt.turnId;
+              rawAnswerStreamRef.current = evt.text;
+              spokenAnswerLenRef.current = 0;
             } else {
               if (!activeTurnIdRef.current && evt.turnId) {
                 activeTurnIdRef.current = evt.turnId;
               }
-              setHudText((prev) => prev + evt.text);
+              rawAnswerStreamRef.current += evt.text;
             }
-            setShowHud(true);
-            if (shouldSpeak) {
-              ttsRef.current?.pushDelta(evt.text, cfg.voiceEngine);
+
+            const { thinking, answer, inThink } = splitThinkingAndAnswer(
+              rawAnswerStreamRef.current,
+            );
+            if (thinking) {
+              const latestThought = thinking
+                .split(/\r?\n/)
+                .map((s) => s.trim())
+                .filter(Boolean)
+                .slice(-1)[0];
+              if (inThink) {
+                setProcessLine(
+                  latestThought
+                    ? `💭 ${latestThought.slice(0, 64)}`
+                    : msgRef.current.orb.thinkingLabel,
+                );
+              }
+              setTraceLines((prev) => {
+                const withoutOldThink = prev.filter((l) => !l.startsWith("💭 "));
+                return [...withoutOldThink.slice(-12), `💭 ${thinking.slice(0, 600)}`];
+              });
+            }
+
+            if (answer.length > 0) {
+              setProcessLine("");
+              setHudText(answer);
+              setShowHud(true);
+              if (shouldSpeak && answer.length > spokenAnswerLenRef.current) {
+                const freshSpeech = answer.slice(spokenAnswerLenRef.current);
+                spokenAnswerLenRef.current = answer.length;
+                ttsRef.current?.pushDelta(freshSpeech, cfg.voiceEngine);
+              }
             }
           } else if (evt.type === "usage") {
             const totalTok = evt.inputTokens + evt.outputTokens;
@@ -453,10 +556,12 @@ export function OrbWindow(): React.ReactElement {
                 `${prev} · ${formatted} tok${evt.cachedInputTokens > 0 ? " · cached" : ""}`,
             );
           } else if (evt.type === "done") {
+            setProcessLine("");
             if (shouldSpeak) {
               ttsRef.current?.flush(cfg.voiceEngine);
             }
           } else if (evt.type === "error") {
+            setProcessLine("");
             setHudText(
               (prev) => `${prev ? `${prev}\n` : ""}ERR: ${evt.message}`,
             );
@@ -744,14 +849,84 @@ export function OrbWindow(): React.ReactElement {
         </div>
       )}
 
+      {!pendingApproval && !showHud && processLine && !traceExpanded && (
+        <button
+          type="button"
+          className="process-ticker-pill"
+          onClick={() => setTraceExpanded(true)}
+          title={msg.orb.expandTrace}
+        >
+          <span className="ticker-pulse-dot" />
+          <span className="ticker-line-text">{processLine}</span>
+          {traceLines.length > 1 && (
+            <span className="ticker-step-count">{traceLines.length}</span>
+          )}
+          <span className="ticker-chevron">▾</span>
+        </button>
+      )}
+
+      {!pendingApproval && !showHud && processLine && traceExpanded && (
+        <div className="floating-hud trace-drawer-card">
+          <div className="floating-hud-header">
+            <div className="hud-meta-pill">
+              <span className="ticker-pulse-dot" />
+              <span className="hud-meta-text">
+                {msg.orb.stepsCompleted(traceLines.length)}
+              </span>
+            </div>
+            <div className="hud-icon-actions">
+              <button
+                type="button"
+                className="icon-ghost-btn"
+                onClick={() => setTraceExpanded(false)}
+                title={msg.orb.collapseTrace}
+              >
+                ▴
+              </button>
+            </div>
+          </div>
+          <div className="trace-lines-list">
+            {traceLines.map((line, idx) => (
+              <div key={`${idx}-${line.slice(0, 12)}`} className="trace-line-item">
+                {line}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {!pendingApproval && showHud && (
-        <div className="floating-hud">
+        <div className="floating-hud compact-result">
           <div className="floating-hud-header">
             <div className="hud-meta-pill">
               <span className="hud-meta-dot" />
               <span className="hud-meta-text">{hudMeta || "MINGOR"}</span>
+              {traceLines.length > 0 && (
+                <button
+                  type="button"
+                  className="trace-toggle-chip"
+                  onClick={() => setTraceExpanded((v) => !v)}
+                  title={
+                    traceExpanded ? msg.orb.collapseTrace : msg.orb.expandTrace
+                  }
+                >
+                  {msg.orb.stepsCompleted(traceLines.length)}{" "}
+                  {traceExpanded ? "▴" : "▾"}
+                </button>
+              )}
             </div>
             <div className="hud-icon-actions">
+              <button
+                type="button"
+                className="icon-ghost-btn"
+                onClick={() => {
+                  lastTurnChannelRef.current = "text";
+                  void toggleCommandBar();
+                }}
+                title={msg.orb.quickReply}
+              >
+                <CommandIcon size={12} />
+              </button>
               <button
                 type="button"
                 className={`icon-ghost-btn ${hudPinned ? "active" : ""}`}
@@ -774,6 +949,7 @@ export function OrbWindow(): React.ReactElement {
                 onClick={() => {
                   setHudPinned(false);
                   setShowHud(false);
+                  setTraceExpanded(false);
                 }}
                 title={msg.orb.close}
               >
@@ -781,6 +957,18 @@ export function OrbWindow(): React.ReactElement {
               </button>
             </div>
           </div>
+          {traceExpanded && traceLines.length > 0 && (
+            <div className="trace-lines-list embedded">
+              {traceLines.map((line, idx) => (
+                <div
+                  key={`${idx}-${line.slice(0, 12)}`}
+                  className="trace-line-item"
+                >
+                  {line}
+                </div>
+              ))}
+            </div>
+          )}
           <div className="floating-hud-body">{hudText || "..."}</div>
         </div>
       )}
