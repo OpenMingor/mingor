@@ -4,6 +4,8 @@ import type {
   TokenBudgetPolicy,
 } from "@mingor/shared";
 
+export * from "./approvalAndAudit.js";
+
 /**
  * Wraps external untrusted content (DOM, OCR, emails, files, third-party MCP)
  * inside strict delimiter tags and neutralizes tag-escape attempts to defend

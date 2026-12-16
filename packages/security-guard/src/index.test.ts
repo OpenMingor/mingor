@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createBudgetPolicyForPreset } from "@mingor/shared";
 import {
   ActionSecurityGuard,
+  ApprovalGate,
+  AuditTimeline,
   LoopAndBudgetGuard,
   wrapUntrustedData,
 } from "./index.js";
@@ -68,5 +70,43 @@ describe("@mingor/security-guard", () => {
     const over = budgetGuard.recordStep(30_000, "hash-1");
     expect(over.allowed).toBe(false);
     expect(over.reason).toContain("token budget");
+  });
+
+  it("suspends mutating actions in ApprovalGate and records audit timeline entries", async () => {
+    const gate = new ApprovalGate();
+    const audit = new AuditTimeline(50);
+    const req = {
+      actionId: "act-approve-1",
+      riskLevel: "mutating" as const,
+      toolName: "fs.write_file",
+      rawMechanicalParams: { path: "/tmp/demo.txt" },
+      summary: "Write demo file",
+      createdAt: Date.now(),
+    };
+
+    const pendingPromise = gate.requestApproval(req, 5_000);
+    expect(gate.listPending()).toHaveLength(1);
+    expect(gate.resolve("act-approve-1", true)).toBe(true);
+
+    const resolution = await pendingPromise;
+    expect(resolution.approved).toBe(true);
+    expect(resolution.decision).toBe("user_approved");
+
+    audit.record({
+      toolName: req.toolName,
+      riskLevel: req.riskLevel,
+      decision: resolution.decision,
+      rawMechanicalParams: req.rawMechanicalParams,
+      resultSummary: "Written 12 bytes",
+    });
+    expect(audit.list(10)).toHaveLength(1);
+    expect(audit.list(10)[0]?.rawMechanicalParams["path"]).toBe("/tmp/demo.txt");
+
+    // Emergency stop rejects all pending approvals immediately
+    const p2 = gate.requestApproval({ ...req, actionId: "act-kill-2" }, 5_000);
+    expect(gate.rejectAll("kill_switch")).toBe(1);
+    const res2 = await p2;
+    expect(res2.approved).toBe(false);
+    expect(res2.reason).toBe("kill_switch");
   });
 });
