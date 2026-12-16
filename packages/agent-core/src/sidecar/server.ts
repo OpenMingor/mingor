@@ -1,7 +1,16 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { z } from "zod";
-import { ExecutionRouter } from "@mingor/drivers";
+import {
+  ExecutionRouter,
+  GuardedToolExecutor,
+  Tier0LocalRuleEngine,
+} from "@mingor/drivers";
+import {
+  ActionSecurityGuard,
+  ApprovalGate,
+  AuditTimeline,
+} from "@mingor/security-guard";
 import {
   ChatStreamEventSchema,
   MingorConfigSchema,
@@ -44,6 +53,18 @@ const VoiceSynthesizeBodySchema = z.object({
   text: z.string().min(1).max(2000),
   voiceConfig: VoiceEngineConfigSchema,
   apiKey: z.string().optional(),
+});
+
+const ResolveApprovalBodySchema = z.object({
+  actionId: z.string().min(1),
+  approved: z.boolean(),
+});
+
+const ExecuteToolBodySchema = z.object({
+  turnId: z.string().min(1),
+  toolName: z.string().min(1),
+  params: z.record(z.string(), z.unknown()).default({}),
+  approvalTimeoutMs: z.number().int().min(1000).max(300_000).optional(),
 });
 
 const SYSTEM_PROMPT = [
@@ -95,6 +116,15 @@ export async function startAuthenticatedSidecar(options: {
   const llm = options.llmClient ?? new UnifiedLlmClient();
   const voiceClient = new VoiceApiClient();
   const router = new ExecutionRouter();
+  const tier0 = new Tier0LocalRuleEngine();
+  const securityGuard = new ActionSecurityGuard();
+  const approvalGate = new ApprovalGate();
+  const auditTimeline = new AuditTimeline(500);
+  const toolExecutor = new GuardedToolExecutor(
+    securityGuard,
+    approvalGate,
+    auditTimeline,
+  );
   const activeControllers = new Map<string, AbortController>();
 
   const server = http.createServer(async (req, res) => {
@@ -128,8 +158,91 @@ export async function startAuthenticatedSidecar(options: {
         ctrl.abort("emergency_stop");
       }
       activeControllers.clear();
+      const rejectedApprovals = approvalGate.rejectAll("emergency_stop");
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ stopped: true }));
+      res.end(JSON.stringify({ stopped: true, rejectedApprovals }));
+      return;
+    }
+
+    if (req.method === "GET" && url === "/v1/audit") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ entries: auditTimeline.list(100) }));
+      return;
+    }
+
+    if (req.method === "DELETE" && url === "/v1/audit") {
+      auditTimeline.clear();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ cleared: true }));
+      return;
+    }
+
+    if (req.method === "POST" && url === "/v1/approvals/resolve") {
+      try {
+        const parsed = ResolveApprovalBodySchema.parse(await readJsonBody(req));
+        const resolved = approvalGate.resolve(parsed.actionId, parsed.approved);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ resolved }));
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+      return;
+    }
+
+    if (req.method === "POST" && url === "/v1/tools/execute") {
+      let body: z.infer<typeof ExecuteToolBodySchema>;
+      try {
+        body = ExecuteToolBodySchema.parse(await readJsonBody(req));
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: err instanceof Error ? err.message : "Invalid tool request",
+          }),
+        );
+        return;
+      }
+
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+
+      const outcome = await toolExecutor.runBuiltinTool(
+        body.toolName,
+        body.params,
+        {
+          turnId: body.turnId,
+          approvalTimeoutMs: body.approvalTimeoutMs,
+          onApprovalRequired: (approvalReq) => {
+            writeSseEvent(res, {
+              type: "approval_required",
+              turnId: body.turnId,
+              actionId: approvalReq.actionId,
+              toolName: approvalReq.toolName,
+              rawMechanicalParams: approvalReq.rawMechanicalParams,
+              summary: approvalReq.summary,
+            });
+          },
+        },
+      );
+
+      writeSseEvent(res, {
+        type: "tool_result",
+        turnId: body.turnId,
+        actionId: `res-${Date.now()}`,
+        toolName: body.toolName,
+        ok: outcome.ok,
+        summary: outcome.output,
+      });
+      writeSseEvent(res, { type: "done", turnId: body.turnId });
+      res.end();
       return;
     }
 
@@ -225,6 +338,42 @@ export async function startAuthenticatedSidecar(options: {
       }
 
       const { turn, config, apiKey, history } = body;
+
+      // Tier 0 deterministic local shortcut interception (0 LLM tokens, < 20ms)
+      if (config.costPolicy.enableLocalTier0Rules && turn.attachments.length === 0) {
+        const hit = tier0.match(turn.text);
+        if (hit) {
+          auditTimeline.record({
+            turnId: turn.turnId,
+            toolName: hit.ruleId,
+            riskLevel: "read_only",
+            decision: "auto_allowed",
+            rawMechanicalParams: { text: turn.text },
+            resultSummary: hit.action.reply,
+          });
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache",
+            Connection: "keep-alive",
+          });
+          writeSseEvent(res, {
+            type: "tier0_hit",
+            turnId: turn.turnId,
+            ruleId: hit.ruleId,
+            actionLabel: hit.actionLabel,
+            latencyMs: hit.latencyMs,
+          });
+          writeSseEvent(res, {
+            type: "delta",
+            turnId: turn.turnId,
+            text: hit.action.reply,
+          });
+          writeSseEvent(res, { type: "done", turnId: turn.turnId });
+          res.end();
+          return;
+        }
+      }
+
       const routeDecision = router.route(turn, config.executionMode);
       const profile = config.modelRouting.simpleMode
         ? config.modelRouting.defaultProfile

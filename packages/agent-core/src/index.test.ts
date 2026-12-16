@@ -305,4 +305,97 @@ describe("@mingor/agent-core", () => {
     expect(Buffer.from(ttsJson.audioBase64, "base64").toString()).toBe("FAKE_MP3_BYTES");
     expect(ttsJson.mimeType).toContain("audio/mpeg");
   });
+
+  it("handles Tier 0 zero-token interception, suspendable tool approval, and audit log APIs", async () => {
+    const token = "c".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const cfg = createDefaultConfig();
+
+    // 1. Tier 0 local rule hits with 0 LLM tokens and no API key required
+    const t0Res = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-t0",
+          inputChannel: "voice",
+          text: "现在几点",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+      }),
+    });
+    expect(t0Res.status).toBe(200);
+    const t0Text = await t0Res.text();
+    expect(t0Text).toContain('"type":"tier0_hit"');
+    expect(t0Text).toContain("0 Token");
+
+    // 2. Mutating tool suspends with approval_required and resumes after /v1/approvals/resolve
+    const toolResPromise = fetch(
+      `http://${sidecar.host}:${sidecar.port}/v1/tools/execute`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          turnId: "turn-tool",
+          toolName: "fs.delete_file",
+          params: { path: "/tmp/nonexistent-mingor-test-file.txt" },
+          approvalTimeoutMs: 5000,
+        }),
+      },
+    );
+
+    const toolRes = await toolResPromise;
+    const reader = toolRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let streamed = "";
+    let resolvedApproval = false;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      streamed += decoder.decode(value, { stream: true });
+      if (!resolvedApproval && streamed.includes('"type":"approval_required"')) {
+        const match = streamed.match(/"actionId":"([^"]+)"/);
+        if (match?.[1]) {
+          resolvedApproval = true;
+          const resolveRes = await fetch(
+            `http://${sidecar.host}:${sidecar.port}/v1/approvals/resolve`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ actionId: match[1], approved: false }),
+            },
+          );
+          expect(resolveRes.status).toBe(200);
+        }
+      }
+    }
+
+    expect(resolvedApproval).toBe(true);
+    expect(streamed).toContain('"type":"tool_result"');
+    expect(streamed).toContain("Denied by user");
+
+    // 3. Audit timeline records both Tier 0 and denied mutating tool
+    const auditRes = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/audit`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const auditJson = (await auditRes.json()) as {
+      entries: Array<{ toolName: string; decision: string }>;
+    };
+    expect(auditJson.entries.length).toBeGreaterThanOrEqual(2);
+    expect(auditJson.entries[0]?.decision).toBe("user_denied");
+  });
 });
