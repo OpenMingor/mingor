@@ -9,10 +9,12 @@ import {
 } from "@mingor/shared";
 import { getMessages } from "../i18n";
 import {
+  fetchProviderModels,
   getRuntimeBootstrap,
   saveProviderSecret,
   testProviderConnection,
   type ConnectionTestResponse,
+  type ModelListResponse,
   type RuntimeBootstrapInfo,
 } from "../bridge";
 
@@ -45,6 +47,10 @@ export function OnboardingWizard({
   const [apiKey, setApiKey] = useState("");
   const [testing, setTesting] = useState(false);
   const [testRes, setTestRes] = useState<ConnectionTestResponse | null>(null);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<ModelListResponse | null>(
+    null,
+  );
 
   const msg = useMemo(() => getMessages(config.language), [config.language]);
 
@@ -63,6 +69,7 @@ export function OnboardingWizard({
   const selectProvider = (id: LlmProviderId) => {
     const preset = getProviderPreset(id);
     setTestRes(null);
+    setFetchedModels(null);
     setDraft((prev) => ({
       ...prev,
       modelRouting: {
@@ -75,6 +82,32 @@ export function OnboardingWizard({
         },
       },
     }));
+  };
+
+  const handleFetchModels = async () => {
+    setFetchingModels(true);
+    try {
+      if (activePreset.id !== "ollama" && apiKey.trim()) {
+        await saveProviderSecret(activePreset.id, apiKey.trim());
+        setApiKey("");
+      }
+      const profile = draft.modelRouting.defaultProfile;
+      const res = await fetchProviderModels({
+        ...profile,
+        model: profile.model.trim() || activePreset.defaultFastModel,
+        baseUrl: profile.baseUrl?.trim() || undefined,
+      });
+      setFetchedModels(res);
+    } catch (err) {
+      setFetchedModels({
+        ok: false,
+        latencyMs: 0,
+        models: [],
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setFetchingModels(false);
+    }
   };
 
   const handleSaveAndTest = async () => {
@@ -281,24 +314,83 @@ export function OnboardingWizard({
                   }
                   placeholder="Base URL (https://api.example.com/v1)"
                 />
-                <input
-                  className="obs-input mono"
-                  value={draft.modelRouting.defaultProfile.model}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      modelRouting: {
-                        ...prev.modelRouting,
-                        defaultProfile: {
-                          ...prev.modelRouting.defaultProfile,
-                          model: e.target.value,
+                <div className="input-action-row">
+                  <input
+                    className="obs-input mono"
+                    value={draft.modelRouting.defaultProfile.model}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        modelRouting: {
+                          ...prev.modelRouting,
+                          defaultProfile: {
+                            ...prev.modelRouting.defaultProfile,
+                            model: e.target.value,
+                          },
                         },
-                      },
-                    }))
-                  }
-                  placeholder="Model ID (gpt-4o-mini)"
-                />
+                      }))
+                    }
+                    placeholder="Model ID (deepseek-flash)"
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={fetchingModels}
+                    onClick={() => void handleFetchModels()}
+                  >
+                    {fetchingModels
+                      ? msg.models.fetchingModels
+                      : msg.models.fetchModels}
+                  </button>
+                </div>
               </div>
+              {fetchedModels && (
+                <div className="model-picker-drawer">
+                  <div className="model-picker-top">
+                    <span
+                      className={
+                        fetchedModels.ok ? "inline-ok mono" : "inline-err mono"
+                      }
+                    >
+                      {fetchedModels.ok
+                        ? `${fetchedModels.models.length} models · ${fetchedModels.latencyMs}ms`
+                        : `ERR · ${fetchedModels.message}`}
+                    </span>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => setFetchedModels(null)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  {fetchedModels.ok && (
+                    <div className="model-picker-list">
+                      {fetchedModels.models.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`model-id-chip ${draft.modelRouting.defaultProfile.model === m ? "selected" : ""}`}
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              modelRouting: {
+                                ...prev.modelRouting,
+                                defaultProfile: {
+                                  ...prev.modelRouting.defaultProfile,
+                                  model: m,
+                                },
+                              },
+                            }))
+                          }
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
           {activePreset.id !== "ollama" ? (

@@ -554,4 +554,50 @@ describe("@mingor/agent-core", () => {
     expect(bodyText).toContain("已检查目录，发现文件 quarterly.txt。");
     expect(callCount).toBe(2);
   });
+
+  it("fetches available model IDs from provider /models endpoint with /v1 fallback", async () => {
+    const mock = await startMockServer((req, res) => {
+      if (req.method === "GET" && req.url === "/v1/models") {
+        expect(req.headers["authorization"]).toBe("Bearer sk-models-test");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [{ id: "deepseek-v4-pro" }, { id: "deepseek-flash" }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end("not found");
+    });
+
+    const token = "c".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const listRes = await fetch(
+      `http://${sidecar.host}:${sidecar.port}/v1/models/list`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          profile: {
+            providerId: "custom_openai",
+            baseUrl: mock.url,
+            protocol: "openai_compatible",
+          },
+          apiKey: "sk-models-test",
+        }),
+      },
+    );
+    expect(listRes.status).toBe(200);
+    const body = (await listRes.json()) as {
+      ok: boolean;
+      models: string[];
+    };
+    expect(body.ok).toBe(true);
+    expect(body.models).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
+  });
 });

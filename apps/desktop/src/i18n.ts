@@ -49,6 +49,10 @@ export interface UiMessages {
     clear: string;
     test: string;
     testing: string;
+    fetchModels: string;
+    fetchingModels: string;
+    filterModelsPlaceholder: string;
+    noModelsFound: string;
     keychainSaved: string;
     notConfigured: string;
     notConfiguredCustom: string;
@@ -245,6 +249,10 @@ const ZH_CN: UiMessages = {
     clear: "清除",
     test: "测试",
     testing: "测速中...",
+    fetchModels: "获取列表",
+    fetchingModels: "拉取中...",
+    filterModelsPlaceholder: "筛选模型 ID...",
+    noModelsFound: "未返回可用模型",
     keychainSaved: "已加密存入钥匙串",
     notConfigured: "未配置",
     notConfiguredCustom: "未配置（无鉴权接口可留空）",
@@ -449,6 +457,10 @@ const EN_US: UiMessages = {
     clear: "Clear",
     test: "Test",
     testing: "Testing...",
+    fetchModels: "Fetch",
+    fetchingModels: "Fetching...",
+    filterModelsPlaceholder: "Filter model ID...",
+    noModelsFound: "No models returned",
     keychainSaved: "Encrypted in Keychain",
     notConfigured: "Not configured",
     notConfiguredCustom: "Optional (keyless allowed)",
@@ -653,6 +665,10 @@ const JA_JP: UiMessages = {
     clear: "削除",
     test: "テスト",
     testing: "テスト中...",
+    fetchModels: "一覧取得",
+    fetchingModels: "取得中...",
+    filterModelsPlaceholder: "モデル ID で絞り込み...",
+    noModelsFound: "モデルが見つかりません",
     keychainSaved: "キーチェーン保存済み",
     notConfigured: "未設定",
     notConfiguredCustom: "未設定（認証不要なら空欄可）",

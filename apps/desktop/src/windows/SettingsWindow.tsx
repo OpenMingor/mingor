@@ -40,6 +40,7 @@ import {
   deleteProviderSecret,
   deleteSkill,
   executeGuardedTool,
+  fetchProviderModels,
   getAuditTimeline,
   getRuntimeBootstrap,
   listConfiguredProviders,
@@ -51,6 +52,7 @@ import {
   saveProviderSecret,
   testProviderConnection,
   type ConnectionTestResponse,
+  type ModelListResponse,
   type RuntimeBootstrapInfo,
 } from "../bridge";
 
@@ -93,6 +95,10 @@ export function SettingsWindow(): React.ReactElement {
   const [testResult, setTestResult] = useState<ConnectionTestResponse | null>(
     null,
   );
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelListResult, setModelListResult] =
+    useState<ModelListResponse | null>(null);
+  const [modelFilter, setModelFilter] = useState("");
   const [previewMood, setPreviewMood] = useState<OrbState>("idle");
   const [newBlacklistApp, setNewBlacklistApp] = useState("");
   const [mcpName, setMcpName] = useState("");
@@ -163,6 +169,8 @@ export function SettingsWindow(): React.ReactElement {
     const preset = getProviderPreset(providerId);
     setApiKeyDraft("");
     setTestResult(null);
+    setModelListResult(null);
+    setModelFilter("");
     await persistConfig(
       {
         ...config,
@@ -198,6 +206,35 @@ export function SettingsWindow(): React.ReactElement {
     const list = await listConfiguredProviders();
     setConfiguredKeys(list);
     setStatusBanner(`${activeProviderDisplayName} · ${msg.models.clear}`);
+  };
+
+  const handleFetchModels = async () => {
+    setFetchingModels(true);
+    setModelFilter("");
+    try {
+      if (activePreset.id !== "ollama" && apiKeyDraft.trim()) {
+        await saveProviderSecret(activePreset.id, apiKeyDraft.trim());
+        setApiKeyDraft("");
+        const list = await listConfiguredProviders();
+        setConfiguredKeys(list);
+      }
+      const profile = config.modelRouting.defaultProfile;
+      const res = await fetchProviderModels({
+        ...profile,
+        model: profile.model.trim() || activePreset.defaultFastModel,
+        baseUrl: profile.baseUrl?.trim() || undefined,
+      });
+      setModelListResult(res);
+    } catch (err) {
+      setModelListResult({
+        ok: false,
+        latencyMs: 0,
+        models: [],
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setFetchingModels(false);
+    }
   };
 
   const handleTestConnection = async () => {
@@ -545,22 +582,34 @@ export function SettingsWindow(): React.ReactElement {
               <div className="two-col-grid">
                 <div className="field-row">
                   <label>Model ID</label>
-                  <input
-                    className="obs-input mono"
-                    value={config.modelRouting.defaultProfile.model}
-                    onChange={(e) =>
-                      void persistConfig({
-                        ...config,
-                        modelRouting: {
-                          ...config.modelRouting,
-                          defaultProfile: {
-                            ...config.modelRouting.defaultProfile,
-                            model: e.target.value,
+                  <div className="input-action-row">
+                    <input
+                      className="obs-input mono"
+                      value={config.modelRouting.defaultProfile.model}
+                      onChange={(e) =>
+                        void persistConfig({
+                          ...config,
+                          modelRouting: {
+                            ...config.modelRouting,
+                            defaultProfile: {
+                              ...config.modelRouting.defaultProfile,
+                              model: e.target.value,
+                            },
                           },
-                        },
-                      })
-                    }
-                  />
+                        })
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={fetchingModels}
+                      onClick={() => void handleFetchModels()}
+                    >
+                      {fetchingModels
+                        ? msg.models.fetchingModels
+                        : msg.models.fetchModels}
+                    </button>
+                  </div>
                 </div>
                 <div className="field-row">
                   <label>Base URL</label>
@@ -585,6 +634,88 @@ export function SettingsWindow(): React.ReactElement {
                   />
                 </div>
               </div>
+
+              {modelListResult && (
+                <div className="model-picker-drawer">
+                  <div className="model-picker-top">
+                    {modelListResult.ok && modelListResult.models.length > 6 ? (
+                      <input
+                        className="model-picker-filter"
+                        value={modelFilter}
+                        onChange={(e) => setModelFilter(e.target.value)}
+                        placeholder={msg.models.filterModelsPlaceholder}
+                      />
+                    ) : (
+                      <span
+                        className={
+                          modelListResult.ok
+                            ? "inline-ok mono"
+                            : "inline-err mono"
+                        }
+                      >
+                        {modelListResult.ok
+                          ? `${modelListResult.models.length} models · ${modelListResult.latencyMs}ms`
+                          : `ERR · ${modelListResult.message}`}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => setModelListResult(null)}
+                    >
+                      ×
+                    </button>
+                  </div>
+
+                  {modelListResult.ok && (
+                    <div className="model-picker-list">
+                      {(() => {
+                        const q = modelFilter.trim().toLowerCase();
+                        const filtered = q
+                          ? modelListResult.models.filter((m) =>
+                              m.toLowerCase().includes(q),
+                            )
+                          : modelListResult.models;
+                        if (filtered.length === 0) {
+                          return (
+                            <span className="hint-text mono">
+                              {msg.models.noModelsFound}
+                            </span>
+                          );
+                        }
+                        return filtered.map((modelId) => {
+                          const selected =
+                            config.modelRouting.defaultProfile.model === modelId;
+                          return (
+                            <button
+                              key={modelId}
+                              type="button"
+                              className={`model-id-chip ${selected ? "selected" : ""}`}
+                              onClick={() =>
+                                void persistConfig(
+                                  {
+                                    ...config,
+                                    modelRouting: {
+                                      ...config.modelRouting,
+                                      defaultProfile: {
+                                        ...config.modelRouting.defaultProfile,
+                                        model: modelId,
+                                      },
+                                    },
+                                  },
+                                  modelId,
+                                )
+                              }
+                            >
+                              {modelId}
+                            </button>
+                          );
+                        });
+                      })()}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {activePreset.id !== "ollama" ? (
                 <div className="field-row">

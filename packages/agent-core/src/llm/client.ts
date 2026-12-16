@@ -39,8 +39,54 @@ export interface ConnectionTestResult {
   message: string;
 }
 
+export interface ModelListResult {
+  ok: boolean;
+  latencyMs: number;
+  models: string[];
+  message: string;
+}
+
 function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
+}
+
+function extractModelIds(payload: unknown): string[] {
+  if (!payload || typeof payload !== "object") return [];
+  const obj = payload as Record<string, unknown>;
+  const rawList = Array.isArray(payload)
+    ? payload
+    : Array.isArray(obj["data"])
+      ? obj["data"]
+      : Array.isArray(obj["models"])
+        ? obj["models"]
+        : [];
+
+  const ids = new Set<string>();
+  for (const item of rawList) {
+    if (typeof item === "string" && item.trim()) {
+      ids.add(item.trim());
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    // Gemini models return `name: "models/gemini-..."` + `supportedGenerationMethods`
+    if (typeof rec["name"] === "string" && rec["name"].trim()) {
+      const methods = rec["supportedGenerationMethods"];
+      if (
+        Array.isArray(methods) &&
+        methods.length > 0 &&
+        !methods.includes("generateContent")
+      ) {
+        continue;
+      }
+      ids.add(rec["name"].trim().replace(/^models\//, ""));
+      continue;
+    }
+    if (typeof rec["id"] === "string" && rec["id"].trim()) {
+      ids.add(rec["id"].trim());
+    }
+  }
+  return Array.from(ids).sort((a, b) => a.localeCompare(b));
 }
 
 async function* parseSseStream(
@@ -447,6 +493,78 @@ export class UnifiedLlmClient {
       }
     }
     return { text, inputTokens, outputTokens, cachedInputTokens };
+  }
+
+  async listModels(
+    profile: Pick<ModelProfile, "providerId" | "baseUrl" | "protocol">,
+    apiKey?: string,
+  ): Promise<ModelListResult> {
+    const started = performance.now();
+    try {
+      const preset = getProviderPreset(profile.providerId);
+      const baseUrl = trimTrailingSlash(profile.baseUrl || preset.defaultBaseUrl);
+      const protocol: LlmProtocol = profile.protocol ?? preset.protocol;
+      const trimmedKey = apiKey?.trim() ?? "";
+
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+      };
+      const urlsToTry: string[] = [];
+
+      if (protocol === "anthropic") {
+        if (trimmedKey) headers["x-api-key"] = trimmedKey;
+        headers["anthropic-version"] = "2023-06-01";
+        urlsToTry.push(
+          baseUrl.endsWith("/v1") ? `${baseUrl}/models` : `${baseUrl}/v1/models`,
+        );
+      } else if (protocol === "gemini") {
+        const suffix = trimmedKey
+          ? `?key=${encodeURIComponent(trimmedKey)}`
+          : "";
+        urlsToTry.push(`${baseUrl}/v1beta/models${suffix}`);
+      } else {
+        if (trimmedKey) headers["Authorization"] = `Bearer ${trimmedKey}`;
+        urlsToTry.push(`${baseUrl}/models`);
+        if (!/\/v\d+$/.test(baseUrl)) {
+          urlsToTry.push(`${baseUrl}/v1/models`);
+        }
+      }
+
+      let lastErr = "Failed to fetch models";
+      for (const endpoint of urlsToTry) {
+        const res = await fetch(endpoint, { method: "GET", headers });
+        if (!res.ok) {
+          const errText = await res.text().catch(() => res.statusText);
+          lastErr = `HTTP ${res.status}: ${errText.slice(0, 240)}`;
+          if (res.status === 404 && urlsToTry.length > 1) {
+            continue;
+          }
+          break;
+        }
+        const json = (await res.json()) as unknown;
+        const models = extractModelIds(json);
+        return {
+          ok: true,
+          latencyMs: Math.round(performance.now() - started),
+          models,
+          message: `Found ${models.length} models`,
+        };
+      }
+
+      return {
+        ok: false,
+        latencyMs: Math.round(performance.now() - started),
+        models: [],
+        message: lastErr,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Math.round(performance.now() - started),
+        models: [],
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   async testConnection(

@@ -1025,6 +1025,71 @@ pre,
   color: #fca5a5;
 }
 
+/* Fetched Model ID Picker Drawer */
+.model-picker-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-hairline);
+}
+
+.model-picker-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.model-picker-filter {
+  flex: 1;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  outline: none;
+}
+
+.model-picker-filter:focus {
+  border-color: var(--border-accent);
+}
+
+.model-picker-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 148px;
+  overflow-y: auto;
+}
+
+.model-id-chip {
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.model-id-chip:hover {
+  border-color: var(--border-focus);
+  color: var(--text-primary);
+}
+
+.model-id-chip.selected {
+  border-color: var(--border-accent);
+  background: rgba(56, 189, 248, 0.14);
+  color: #e0f2fe;
+}
+
 /* Linear-style Control Rows & Switches */
 .control-list {
   display: flex;

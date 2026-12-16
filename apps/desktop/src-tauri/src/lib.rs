@@ -129,6 +129,15 @@ pub struct ConnectionTestResponse {
     pub message: String,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelListResponse {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub models: Vec<String>,
+    pub message: String,
+}
+
 fn toggle_window_visibility(app: &AppHandle, label: &str) -> Result<bool, String> {
     let win = app
         .get_webview_window(label)
@@ -458,6 +467,38 @@ async fn synthesize_voice(
     res.json::<VoiceSynthesizeResponse>()
         .await
         .map_err(|e| format!("Invalid TTS payload: {e}"))
+}
+
+#[tauri::command]
+async fn fetch_provider_models(
+    state: State<'_, AppRuntimeState>,
+    profile: ModelProfile,
+) -> Result<ModelListResponse, String> {
+    let api_key = if profile.provider_id == "ollama" {
+        None
+    } else {
+        security::secret_store::load_api_key(&profile.provider_id)?
+    };
+
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .post(format!("{}/v1/models/list", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({
+            "profile": profile,
+            "apiKey": api_key,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Sidecar request error: {e}"))?;
+
+    res.json::<ModelListResponse>()
+        .await
+        .map_err(|e| format!("Invalid model-list payload: {e}"))
 }
 
 #[tauri::command]
@@ -1185,6 +1226,7 @@ pub fn run() {
             save_provider_secret,
             delete_provider_secret,
             list_configured_providers,
+            fetch_provider_models,
             test_provider_connection,
             start_native_mic,
             stop_native_mic,

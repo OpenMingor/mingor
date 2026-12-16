@@ -53,6 +53,11 @@ const TestConnectionBodySchema = z.object({
   apiKey: OptionalApiKeySchema,
 });
 
+const ListModelsBodySchema = z.object({
+  profile: ModelProfileSchema.partial({ model: true }),
+  apiKey: OptionalApiKeySchema,
+});
+
 const VoiceTranscribeBodySchema = z.object({
   audioBase64: z.string().min(1),
   mimeType: z.string().min(1),
@@ -490,6 +495,26 @@ export async function startAuthenticatedSidecar(options: {
       });
       writeSseEvent(res, { type: "done", turnId: body.turnId });
       res.end();
+      return;
+    }
+
+    if (req.method === "POST" && url === "/v1/models/list") {
+      try {
+        const parsed = ListModelsBodySchema.parse(await readJsonBody(req));
+        const result = await llm.listModels(parsed.profile, parsed.apiKey);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: false,
+            latencyMs: 0,
+            models: [],
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
       return;
     }
 

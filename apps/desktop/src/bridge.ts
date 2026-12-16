@@ -22,6 +22,13 @@ export interface ConnectionTestResponse {
   message: string;
 }
 
+export interface ModelListResponse {
+  ok: boolean;
+  latencyMs: number;
+  models: string[];
+  message: string;
+}
+
 export interface VoiceTranscribeResponse {
   text: string;
   latencyMs: number;
@@ -128,6 +135,20 @@ export async function deleteProviderSecret(providerId: string): Promise<void> {
 export async function listConfiguredProviders(): Promise<string[]> {
   if (!isTauriRuntime()) return ["ollama"];
   return invoke<string[]>("list_configured_providers");
+}
+
+export async function fetchProviderModels(
+  profile: ModelProfile,
+): Promise<ModelListResponse> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: true,
+      latencyMs: 36,
+      models: ["deepseek-flash", "deepseek-v4-pro", "gpt-4o-mini", "claude-sonnet-4"],
+      message: "Found 4 models (browser preview)",
+    };
+  }
+  return invoke<ModelListResponse>("fetch_provider_models", { profile });
 }
 
 export async function testProviderConnection(
