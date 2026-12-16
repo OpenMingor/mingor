@@ -17,9 +17,19 @@ export interface ConnectionTestResponse {
   message: string;
 }
 
-export interface ChatHistoryItem {
-  role: "user" | "assistant";
-  content: string;
+export interface VoiceTranscribeResponse {
+  text: string;
+  latencyMs: number;
+}
+
+export interface VoiceSynthesizeResponse {
+  audioBase64: string;
+  mimeType: string;
+  latencyMs: number;
+}
+
+export interface VoiceHotkeyPayload {
+  phase: "pressed" | "released";
 }
 
 export function isTauriRuntime(): boolean {
@@ -94,6 +104,42 @@ export async function testProviderConnection(
     };
   }
   return invoke<ConnectionTestResponse>("test_provider_connection", { profile });
+}
+
+export interface ChatHistoryItem {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export async function transcribeVoice(
+  audioBase64: string,
+  mimeType: string,
+): Promise<VoiceTranscribeResponse> {
+  if (!isTauriRuntime()) {
+    return { text: "浏览器预览语音转写占位文本", latencyMs: 12 };
+  }
+  return invoke<VoiceTranscribeResponse>("transcribe_voice", {
+    audioBase64,
+    mimeType,
+  });
+}
+
+export async function synthesizeVoice(
+  text: string,
+): Promise<VoiceSynthesizeResponse> {
+  if (!isTauriRuntime()) {
+    return { audioBase64: "", mimeType: "audio/mpeg", latencyMs: 10 };
+  }
+  return invoke<VoiceSynthesizeResponse>("synthesize_voice", { text });
+}
+
+export async function listenVoiceHotkey(
+  cb: (payload: VoiceHotkeyPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<VoiceHotkeyPayload>("mingor://voice-hotkey", (e) =>
+    cb(e.payload),
+  );
 }
 
 export async function submitUserTurn(

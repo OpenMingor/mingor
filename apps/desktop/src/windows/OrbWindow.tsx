@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createDefaultOrbRegistry } from "@mingor/orb-engine";
 import {
   createDefaultConfig,
@@ -11,15 +11,27 @@ import {
   listenConfigUpdated,
   listenHudNotice,
   listenOrbState,
+  listenVoiceHotkey,
   loadAppConfig,
   openDesktopWindow,
   saveAppConfig,
+  submitUserTurn,
   toggleCommandBar,
   triggerEmergencyStop,
 } from "../bridge";
+import {
+  RealtimeMicCapture,
+  StreamingSpeechPlayer,
+} from "../voice/voiceEngine";
 
 export function OrbWindow(): React.ReactElement {
   const registry = useMemo(() => createDefaultOrbRegistry(), []);
+  const micRef = useRef<RealtimeMicCapture | null>(null);
+  const ttsRef = useRef<StreamingSpeechPlayer | null>(null);
+
+  if (!micRef.current) micRef.current = new RealtimeMicCapture();
+  if (!ttsRef.current) ttsRef.current = new StreamingSpeechPlayer();
+
   const [config, setConfig] = useState<MingorConfig>(() => createDefaultConfig());
   const [orbState, setOrbState] = useState<OrbState>("idle");
   const [hudText, setHudText] = useState<string>("");
@@ -32,6 +44,78 @@ export function OrbWindow(): React.ReactElement {
   const orbStateRef = useRef<OrbState>(orbState);
   orbStateRef.current = orbState;
 
+  const configRef = useRef<MingorConfig>(config);
+  configRef.current = config;
+
+  const lastTurnChannelRef = useRef<"voice" | "text">("text");
+
+  const startVoiceListening = useCallback(async () => {
+    const mic = micRef.current;
+    const tts = ttsRef.current;
+    if (!mic || !tts) return;
+
+    const cfg = configRef.current;
+    // Barge-in: immediately interrupt active TTS playback when user triggers mic
+    if (tts.isSpeaking()) {
+      tts.stop();
+    }
+
+    setOrbState("listening");
+    setHudMeta(
+      cfg.micTriggerMode === "push_to_talk"
+        ? "正在聆听（松开热键发送）"
+        : "正在聆听（说完自动发送）",
+    );
+    setHudText("正在聆听你的声音...");
+    setShowHud(true);
+
+    await mic.start(
+      cfg.voiceEngine,
+      { autoStopOnSilence: cfg.micTriggerMode !== "push_to_talk" },
+      {
+        onInterimTranscript: (interim) => {
+          setHudText(interim);
+          setShowHud(true);
+        },
+        onFinalTranscript: (finalText) => {
+          setOrbState("thinking");
+          setHudMeta("语音指令已发送");
+          setHudText(`你: ${finalText}`);
+          lastTurnChannelRef.current = "voice";
+          void submitUserTurn(
+            {
+              turnId: `voice-${Date.now()}`,
+              inputChannel: "voice",
+              text: finalText,
+              attachments: [],
+              timestamp: Date.now(),
+            },
+            [],
+          );
+        },
+        onBargeIn: () => {
+          tts.stop();
+        },
+        onError: (message) => {
+          setOrbState("idle");
+          setHudMeta("语音引擎提示");
+          setHudText(message);
+          setShowHud(true);
+        },
+      },
+    );
+  }, []);
+
+  const stopVoiceListening = useCallback(() => {
+    const mic = micRef.current;
+    if (mic?.isActive()) {
+      mic.stop();
+      if (orbStateRef.current === "listening") {
+        setOrbState("idle");
+      }
+    }
+  }, []);
+
   useEffect(() => {
     void loadAppConfig().then(setConfig).catch(() => {});
 
@@ -43,24 +127,57 @@ export function OrbWindow(): React.ReactElement {
       unlisteners.push(fn),
     );
     void listenHudNotice((msg) => {
+      ttsRef.current?.stop();
+      micRef.current?.stop();
       setHudText(msg);
       setHudMeta("系统安全通知");
       setShowHud(true);
     }).then((fn) => unlisteners.push(fn));
 
+    void listenVoiceHotkey((payload) => {
+      const mode = configRef.current.micTriggerMode;
+      if (mode === "push_to_talk") {
+        if (payload.phase === "pressed") {
+          void startVoiceListening();
+        } else {
+          stopVoiceListening();
+        }
+      } else if (payload.phase === "pressed") {
+        if (micRef.current?.isActive()) {
+          stopVoiceListening();
+        } else {
+          void startVoiceListening();
+        }
+      }
+    }).then((fn) => unlisteners.push(fn));
+
     void listenChatStream((evt: ChatStreamEvent) => {
+      const cfg = configRef.current;
+      const shouldSpeak =
+        cfg.outputMode === "voice_first" ||
+        (cfg.outputMode === "smart_follow" &&
+          lastTurnChannelRef.current === "voice");
+
       if (evt.type === "route") {
+        ttsRef.current?.stop();
         setHudText("");
         setHudMeta(`${evt.providerUsed}/${evt.modelUsed} · ${evt.target}`);
         setShowHud(true);
       } else if (evt.type === "delta") {
         setHudText((prev) => prev + evt.text);
         setShowHud(true);
+        if (shouldSpeak) {
+          ttsRef.current?.pushDelta(evt.text, cfg.voiceEngine);
+        }
       } else if (evt.type === "usage") {
         setHudMeta(
           (prev) =>
             `${prev} · ${evt.inputTokens + evt.outputTokens} tok (cache ${evt.cachedInputTokens})`,
         );
+      } else if (evt.type === "done") {
+        if (shouldSpeak) {
+          ttsRef.current?.flush(cfg.voiceEngine);
+        }
       } else if (evt.type === "error") {
         setHudText((prev) => `${prev ? `${prev}\n` : ""}错误: ${evt.message}`);
         setShowHud(true);
@@ -68,9 +185,11 @@ export function OrbWindow(): React.ReactElement {
     }).then((fn) => unlisteners.push(fn));
 
     return () => {
+      micRef.current?.stop();
+      ttsRef.current?.stop();
       for (const fn of unlisteners) fn();
     };
-  }, []);
+  }, [startVoiceListening, stopVoiceListening]);
 
   useEffect(() => {
     const host = orbHostRef.current;
@@ -84,18 +203,36 @@ export function OrbWindow(): React.ReactElement {
     let rafId = 0;
     const render = (ts: number) => {
       const state = orbStateRef.current;
-      const amp =
-        state === "listening"
-          ? 0.45 + 0.32 * Math.abs(Math.sin(ts * 0.008))
-          : state === "thinking" || state === "acting"
-            ? 0.24 + 0.14 * Math.abs(Math.sin(ts * 0.005))
-            : 0.06;
+      const cfg = configRef.current;
+      const mic = micRef.current;
+      const tts = ttsRef.current;
+
+      let amp = 0.06;
+      let bands: [number, number, number] = [0.06, 0.04, 0.03];
+
+      if (mic?.isActive()) {
+        const sample = mic.sampleFrame(
+          ts,
+          cfg.voiceEngine,
+          Boolean(tts?.isSpeaking()),
+          { autoStopOnSilence: cfg.micTriggerMode !== "push_to_talk" },
+          { onBargeIn: () => tts?.stop() },
+        );
+        amp = Math.max(0.12, sample.amplitude);
+        bands = sample.bands;
+      } else if (tts?.isSpeaking()) {
+        amp = 0.34 + 0.24 * Math.abs(Math.sin(ts * 0.011));
+        bands = [amp, amp * 0.85, amp * 0.6];
+      } else if (state === "thinking" || state === "acting") {
+        amp = 0.22 + 0.12 * Math.abs(Math.sin(ts * 0.005));
+        bands = [amp, amp * 0.72, amp * 0.52];
+      }
 
       theme.update({
         timestamp: ts,
         state,
         audioAmplitude: amp,
-        bands: [amp, amp * 0.72, amp * 0.52],
+        bands,
         progress: state === "acting" ? (ts * 0.00025) % 1 : undefined,
         pointerOffset: pointerOffsetRef.current,
         colorScheme: "dark",
@@ -113,6 +250,9 @@ export function OrbWindow(): React.ReactElement {
   const toggleSilentMode = async () => {
     const nextOutput =
       config.outputMode === "silent_hud" ? "smart_follow" : "silent_hud";
+    if (nextOutput === "silent_hud") {
+      ttsRef.current?.stop();
+    }
     const updated = await saveAppConfig({ ...config, outputMode: nextOutput });
     setConfig(updated);
     setHudMeta("输出模式已切换");
@@ -167,9 +307,25 @@ export function OrbWindow(): React.ReactElement {
         <div
           className="orb-canvas-host"
           ref={orbHostRef}
-          onClick={() =>
-            setOrbState((prev) => (prev === "listening" ? "idle" : "listening"))
-          }
+          onMouseDown={() => {
+            if (config.micTriggerMode === "push_to_talk") {
+              void startVoiceListening();
+            }
+          }}
+          onMouseUp={() => {
+            if (config.micTriggerMode === "push_to_talk") {
+              stopVoiceListening();
+            }
+          }}
+          onClick={() => {
+            if (config.micTriggerMode !== "push_to_talk") {
+              if (micRef.current?.isActive()) {
+                stopVoiceListening();
+              } else {
+                void startVoiceListening();
+              }
+            }
+          }}
           onDoubleClick={() => void toggleCommandBar()}
           onMouseMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
@@ -179,8 +335,11 @@ export function OrbWindow(): React.ReactElement {
           }}
           onMouseLeave={() => {
             pointerOffsetRef.current = [0, 0];
+            if (config.micTriggerMode === "push_to_talk") {
+              stopVoiceListening();
+            }
           }}
-          title="单击切换聆听 · 双击唤出快捷指令窗 · 拖动边缘移动"
+          title="按住说话（或 Alt+Space）· 双击唤出静默指令窗 · 拖动边缘移动"
         />
       </div>
 
@@ -188,7 +347,10 @@ export function OrbWindow(): React.ReactElement {
         <button
           type="button"
           className="dock-btn"
-          onClick={() => void toggleCommandBar()}
+          onClick={() => {
+            lastTurnChannelRef.current = "text";
+            void toggleCommandBar();
+          }}
           title="全局快捷键 Cmd/Ctrl + Shift + Space"
         >
           指令
@@ -211,7 +373,11 @@ export function OrbWindow(): React.ReactElement {
         <button
           type="button"
           className="dock-btn danger"
-          onClick={() => void triggerEmergencyStop()}
+          onClick={() => {
+            ttsRef.current?.stop();
+            micRef.current?.stop();
+            void triggerEmergencyStop();
+          }}
           title="硬件级急停（2×ESC）"
         >
           急停

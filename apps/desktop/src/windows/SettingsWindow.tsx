@@ -12,7 +12,10 @@ import {
   type MicTriggerMode,
   type MingorConfig,
   type OutputMode,
+  type SttMode,
+  type TtsMode,
 } from "@mingor/shared";
+import { StreamingSpeechPlayer } from "../voice/voiceEngine";
 import {
   deleteProviderSecret,
   listConfiguredProviders,
@@ -39,6 +42,7 @@ export function SettingsWindow(): React.ReactElement {
     null,
   );
   const [newBlacklistApp, setNewBlacklistApp] = useState("");
+  const previewPlayer = useMemo(() => new StreamingSpeechPlayer(), []);
 
   useEffect(() => {
     void loadAppConfig().then(setConfig).catch(() => {});
@@ -414,6 +418,96 @@ export function SettingsWindow(): React.ReactElement {
                       {label}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              <div className="field-row">
+                <label>4. 语音识别（STT）与语音播报（TTS）引擎（零 Python 依赖）</label>
+                <div className="option-row">
+                  {(
+                    [
+                      ["system_browser", "STT: 系统免配置识别"],
+                      ["openai_compatible", "STT: OpenAI / Groq / SenseVoice 兼容"],
+                    ] as Array<[SttMode, string]>
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`option-btn ${config.voiceEngine.sttMode === mode ? "active" : ""}`}
+                      onClick={() =>
+                        void persistConfig(
+                          {
+                            ...config,
+                            voiceEngine: { ...config.voiceEngine, sttMode: mode },
+                          },
+                          `STT 引擎已切换：${label}`,
+                        )
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="option-row" style={{ marginTop: 6 }}>
+                  {(
+                    [
+                      ["system_speech", "TTS: 系统免配置极速朗读"],
+                      ["openai_compatible", "TTS: OpenAI / CosyVoice / Kokoro 兼容"],
+                    ] as Array<[TtsMode, string]>
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`option-btn ${config.voiceEngine.ttsMode === mode ? "active" : ""}`}
+                      onClick={() =>
+                        void persistConfig(
+                          {
+                            ...config,
+                            voiceEngine: { ...config.voiceEngine, ttsMode: mode },
+                          },
+                          `TTS 引擎已切换：${label}`,
+                        )
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="option-row" style={{ marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className={`option-btn ${config.voiceEngine.enableBargeIn ? "active" : ""}`}
+                    onClick={() =>
+                      void persistConfig(
+                        {
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            enableBargeIn: !config.voiceEngine.enableBargeIn,
+                          },
+                        },
+                        `语音随时打断（Barge-in）已${config.voiceEngine.enableBargeIn ? "关闭" : "开启"}`,
+                      )
+                    }
+                  >
+                    {config.voiceEngine.enableBargeIn
+                      ? "✓ 毫秒级语音打断已开启 (Barge-in)"
+                      : "语音打断已关闭"}
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={() =>
+                      previewPlayer.speakImmediate(
+                        "你好，我是明哥。实时语音与极光球已准备就绪。",
+                        config.voiceEngine,
+                      )
+                    }
+                  >
+                    试听播报效果
+                  </button>
                 </div>
               </div>
             </div>
