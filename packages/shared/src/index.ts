@@ -7,9 +7,11 @@ import {
   VoiceEngineConfigSchema,
   createDefaultVoiceEngineConfig,
 } from "./voice.js";
+import { McpServerConfigSchema } from "./tools.js";
 
 export * from "./providers.js";
 export * from "./voice.js";
+export * from "./tools.js";
 
 export const OrbStateSchema = z.enum([
   "idle",
@@ -104,6 +106,7 @@ export const MingorConfigSchema = z.object({
   costPolicy: TokenBudgetPolicySchema,
   modelRouting: ModelRoutingConfigSchema,
   voiceEngine: VoiceEngineConfigSchema,
+  mcpServers: z.array(McpServerConfigSchema).default([]),
   privacyBlacklistApps: z.array(z.string().min(1)),
 });
 export type MingorConfig = z.infer<typeof MingorConfigSchema>;
@@ -158,6 +161,7 @@ export function createDefaultConfig(): MingorConfig {
     costPolicy: createBudgetPolicyForPreset("balanced"),
     modelRouting: createDefaultModelRoutingConfig(),
     voiceEngine: createDefaultVoiceEngineConfig(),
+    mcpServers: [],
     privacyBlacklistApps: [
       "1Password",
       "Bitwarden",
