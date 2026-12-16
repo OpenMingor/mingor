@@ -462,7 +462,7 @@ export class UnifiedLlmClient {
           { role: "system", content: "Reply with OK only." },
           { role: "user", content: "ping" },
         ],
-        maxTokens: 16,
+        maxTokens: 64,
         temperature: 0,
       });
       return {

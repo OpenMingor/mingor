@@ -178,7 +178,7 @@ impl Default for MingorConfig {
                 simple_mode: true,
                 default_profile: ModelProfile {
                     provider_id: "deepseek".into(),
-                    model: "deepseek-chat".into(),
+                    model: "deepseek-flash".into(),
                     base_url: Some("https://api.deepseek.com/v1".into()),
                     protocol: None,
                 },

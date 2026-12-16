@@ -142,7 +142,7 @@ describe("@mingor/agent-core", () => {
     const client = new UnifiedLlmClient();
 
     const oai = await client.completeText({
-      profile: { providerId: "deepseek", model: "deepseek-chat", baseUrl: mock.url },
+      profile: { providerId: "deepseek", model: "deepseek-flash", baseUrl: mock.url },
       apiKey: "test-key",
       messages: [{ role: "user", content: "hi" }],
     });
@@ -185,7 +185,7 @@ describe("@mingor/agent-core", () => {
 
     const fallback = new FastLlmDecisionFallback(
       new UnifiedLlmClient(),
-      { providerId: "deepseek", model: "deepseek-chat", baseUrl: mock.url },
+      { providerId: "deepseek", model: "deepseek-flash", baseUrl: mock.url },
       "test-key",
     );
     const orchestrator = new DecisionOrchestrator(fallback);

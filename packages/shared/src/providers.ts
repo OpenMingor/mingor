@@ -41,10 +41,10 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     region: "domestic",
     protocol: "openai_compatible",
     defaultBaseUrl: "https://api.deepseek.com/v1",
-    defaultFastModel: "deepseek-chat",
-    defaultActionModel: "deepseek-reasoner",
+    defaultFastModel: "deepseek-flash",
+    defaultActionModel: "deepseek-v4-pro",
     requiresApiKey: true,
-    description: "高性价比国内直连模型，适合日常对话与复杂规划",
+    description: "DeepSeek V4.1 Flash / V4 Pro，原生多模态视觉、Computer Use 与内置思考模式",
   },
   {
     id: "qwen",
@@ -197,7 +197,7 @@ export function createDefaultModelRoutingConfig(): ModelRoutingConfig {
     simpleMode: true,
     defaultProfile: {
       providerId: "deepseek",
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       baseUrl: "https://api.deepseek.com/v1",
     },
     decisionPlaneMode: "auto_fallback",
