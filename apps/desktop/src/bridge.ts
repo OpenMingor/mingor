@@ -404,3 +404,35 @@ export async function listenHudNotice(
   if (!isTauriRuntime()) return () => {};
   return listen<string>("mingor://hud-notice", (e) => cb(e.payload));
 }
+
+/**
+ * Race-safe wrapper for async Tauri event listeners inside React effects.
+ * Guarantees that if React StrictMode (or fast unmount) runs cleanup before
+ * the async `listen(...)` promise resolves, the resolved listener is
+ * immediately detached instead of leaking a duplicate handler.
+ */
+export function subscribeAsync(
+  register: () => Promise<UnlistenFn>,
+): () => void {
+  let disposed = false;
+  let unlisten: UnlistenFn | null = null;
+
+  void register()
+    .then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (unlisten) {
+      const fn = unlisten;
+      unlisten = null;
+      fn();
+    }
+  };
+}

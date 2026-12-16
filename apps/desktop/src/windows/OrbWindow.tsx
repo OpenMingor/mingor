@@ -36,6 +36,7 @@ import {
   resolveToolApproval,
   saveAppConfig,
   submitUserTurn,
+  subscribeAsync,
   syncOrbWindowLayout,
   toggleCommandBar,
   triggerEmergencyStop,
@@ -132,6 +133,7 @@ export function OrbWindow(): React.ReactElement {
   configRef.current = config;
 
   const lastTurnChannelRef = useRef<"voice" | "text">("text");
+  const activeTurnIdRef = useRef<string | null>(null);
 
   const hasExpandedOverlay =
     Boolean(pendingApproval) || showHud || Boolean(contextMenu);
@@ -155,37 +157,33 @@ export function OrbWindow(): React.ReactElement {
   // Listen to native OS window move events so dragging triggers genuine spring
   // tilt, tail swoosh, and jelly squash-stretch even while OS owns the drag loop.
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    void listenOrbMoved(({ x, y }) => {
-      const now = performance.now();
-      if (now < suppressMoveUntilRef.current) {
+    return subscribeAsync(() =>
+      listenOrbMoved(({ x, y }) => {
+        const now = performance.now();
+        if (now < suppressMoveUntilRef.current) {
+          lastMoveSampleRef.current = { x, y, ts: now };
+          return;
+        }
+        const prev = lastMoveSampleRef.current;
         lastMoveSampleRef.current = { x, y, ts: now };
-        return;
-      }
-      const prev = lastMoveSampleRef.current;
-      lastMoveSampleRef.current = { x, y, ts: now };
-      if (!prev) return;
+        if (!prev) return;
 
-      const dtSec = Math.max(0.008, Math.min(0.1, (now - prev.ts) / 1000));
-      const dx = x - prev.x;
-      const dy = y - prev.y;
-      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+        const dtSec = Math.max(0.008, Math.min(0.1, (now - prev.ts) / 1000));
+        const dx = x - prev.x;
+        const dy = y - prev.y;
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
 
-      // Ignore huge jumps (e.g. monitor teleport / programmatic reposition)
-      if (Math.hypot(dx, dy) > 260) return;
+        // Ignore huge jumps (e.g. monitor teleport / programmatic reposition)
+        if (Math.hypot(dx, dy) > 260) return;
 
-      const vx = Math.max(-1, Math.min(1, dx / dtSec / 820));
-      const vy = Math.max(-1, Math.min(1, dy / dtSec / 820));
-      moveInertiaRef.current = [
-        moveInertiaRef.current[0] * 0.35 + vx * 0.65,
-        moveInertiaRef.current[1] * 0.35 + vy * 0.65,
-      ];
-    }).then((fn) => {
-      unlisten = fn;
-    });
-    return () => {
-      unlisten?.();
-    };
+        const vx = Math.max(-1, Math.min(1, dx / dtSec / 820));
+        const vy = Math.max(-1, Math.min(1, dy / dtSec / 820));
+        moveInertiaRef.current = [
+          moveInertiaRef.current[0] * 0.35 + vx * 0.65,
+          moveInertiaRef.current[1] * 0.35 + vy * 0.65,
+        ];
+      }),
+    );
   }, []);
 
   const wakeCompanion = useCallback(() => {
@@ -308,119 +306,150 @@ export function OrbWindow(): React.ReactElement {
   }, [contextMenu]);
 
   useEffect(() => {
-    void loadAppConfig().then(setConfig).catch(() => {});
+    let alive = true;
+    void loadAppConfig()
+      .then((cfg) => {
+        if (alive) setConfig(cfg);
+      })
+      .catch(() => {});
 
-    const unlisteners: Array<() => void> = [];
-    void listenConfigUpdated((cfg) => setConfig(cfg)).then((fn) =>
-      unlisteners.push(fn),
-    );
-    void listenOrbState((st) => {
-      if (st !== "idle") wakeCompanion();
-      setOrbState(st);
-    }).then((fn) => unlisteners.push(fn));
-    void listenHudNotice((notice) => {
-      wakeCompanion();
-      ttsRef.current?.stop();
-      micRef.current?.stop();
-      setPendingApproval(null);
-      setHudText(notice);
-      setHudMeta("SECURITY NOTICE");
-      setShowHud(true);
-    }).then((fn) => unlisteners.push(fn));
-
-    void listenVoiceHotkey((payload) => {
-      const mode = configRef.current.micTriggerMode;
-      if (mode === "push_to_talk") {
-        if (payload.phase === "pressed") {
-          void startVoiceListening();
-        } else {
-          stopVoiceListening();
-        }
-      } else if (payload.phase === "pressed") {
-        if (micRef.current?.isActive()) {
-          stopVoiceListening();
-        } else {
-          void startVoiceListening();
-        }
-      }
-    }).then((fn) => unlisteners.push(fn));
-
-    void listenChatStream((evt: ChatStreamEvent) => {
-      wakeCompanion();
-      const cfg = configRef.current;
-      const shouldSpeak =
-        cfg.outputMode === "voice_first" ||
-        (cfg.outputMode === "smart_follow" &&
-          lastTurnChannelRef.current === "voice");
-
-      if (evt.type === "tier0_hit") {
-        setHudText("");
-        setHudMeta(`TIER-0 · ${evt.latencyMs}ms · 0 tok`);
-        setShowHud(true);
-        if (evt.ruleId === "tier0.output.silent") {
+    const cleanups: Array<() => void> = [
+      subscribeAsync(() => listenConfigUpdated((cfg) => setConfig(cfg))),
+      subscribeAsync(() =>
+        listenOrbState((st) => {
+          if (st !== "idle") wakeCompanion();
+          setOrbState(st);
+        }),
+      ),
+      subscribeAsync(() =>
+        listenHudNotice((notice) => {
+          wakeCompanion();
           ttsRef.current?.stop();
-          void saveAppConfig({ ...cfg, outputMode: "silent_hud" });
-        } else if (evt.ruleId === "tier0.output.smart_follow") {
-          void saveAppConfig({ ...cfg, outputMode: "smart_follow" });
-        } else if (evt.ruleId === "tier0.exec.virtual") {
-          void saveAppConfig({ ...cfg, executionMode: "virtual_stage" });
-        } else if (evt.ruleId === "tier0.exec.host") {
-          void saveAppConfig({ ...cfg, executionMode: "host_native" });
-        } else if (evt.ruleId === "tier0.exec.auto") {
-          void saveAppConfig({ ...cfg, executionMode: "auto" });
-        } else if (evt.ruleId === "tier0.app.open") {
-          const appName = evt.actionLabel.replace(/^启动本地应用\s*/, "").trim();
-          if (appName) void launchLocalApp(appName);
-        }
-      } else if (evt.type === "approval_required") {
-        setOrbState("waiting_approval");
-        setPendingApproval({
-          actionId: evt.actionId,
-          toolName: evt.toolName,
-          rawMechanicalParams: evt.rawMechanicalParams,
-          summary: evt.summary,
-        });
-      } else if (evt.type === "tool_result") {
-        setPendingApproval(null);
-        setHudMeta(`${evt.ok ? "PASSED" : "BLOCKED"} · ${evt.toolName}`);
-        setHudText(evt.summary);
-        setShowHud(true);
-      } else if (evt.type === "route") {
-        ttsRef.current?.stop();
-        setHudText("");
-        setHudMeta(`${evt.modelUsed} · ${evt.target}`);
-        setShowHud(true);
-        if (evt.target === "virtual_browser") {
-          void openDesktopWindow("pip-stage");
-        }
-      } else if (evt.type === "delta") {
-        setHudText((prev) => prev + evt.text);
-        setShowHud(true);
-        if (shouldSpeak) {
-          ttsRef.current?.pushDelta(evt.text, cfg.voiceEngine);
-        }
-      } else if (evt.type === "usage") {
-        const totalTok = evt.inputTokens + evt.outputTokens;
-        const formatted =
-          totalTok >= 1000 ? `${(totalTok / 1000).toFixed(1)}k` : String(totalTok);
-        setHudMeta(
-          (prev) =>
-            `${prev} · ${formatted} tok${evt.cachedInputTokens > 0 ? " · cached" : ""}`,
-        );
-      } else if (evt.type === "done") {
-        if (shouldSpeak) {
-          ttsRef.current?.flush(cfg.voiceEngine);
-        }
-      } else if (evt.type === "error") {
-        setHudText((prev) => `${prev ? `${prev}\n` : ""}ERR: ${evt.message}`);
-        setShowHud(true);
-      }
-    }).then((fn) => unlisteners.push(fn));
+          micRef.current?.stop();
+          setPendingApproval(null);
+          setHudText(notice);
+          setHudMeta("SECURITY NOTICE");
+          setShowHud(true);
+        }),
+      ),
+      subscribeAsync(() =>
+        listenVoiceHotkey((payload) => {
+          const mode = configRef.current.micTriggerMode;
+          if (mode === "push_to_talk") {
+            if (payload.phase === "pressed") {
+              void startVoiceListening();
+            } else {
+              stopVoiceListening();
+            }
+          } else if (payload.phase === "pressed") {
+            if (micRef.current?.isActive()) {
+              stopVoiceListening();
+            } else {
+              void startVoiceListening();
+            }
+          }
+        }),
+      ),
+      subscribeAsync(() =>
+        listenChatStream((evt: ChatStreamEvent) => {
+          wakeCompanion();
+          const cfg = configRef.current;
+          const shouldSpeak =
+            cfg.outputMode === "voice_first" ||
+            (cfg.outputMode === "smart_follow" &&
+              lastTurnChannelRef.current === "voice");
+
+          if (evt.type === "tier0_hit") {
+            activeTurnIdRef.current = evt.turnId;
+            setHudText("");
+            setHudMeta(`TIER-0 · ${evt.latencyMs}ms · 0 tok`);
+            setShowHud(true);
+            if (evt.ruleId === "tier0.output.silent") {
+              ttsRef.current?.stop();
+              void saveAppConfig({ ...cfg, outputMode: "silent_hud" });
+            } else if (evt.ruleId === "tier0.output.smart_follow") {
+              void saveAppConfig({ ...cfg, outputMode: "smart_follow" });
+            } else if (evt.ruleId === "tier0.exec.virtual") {
+              void saveAppConfig({ ...cfg, executionMode: "virtual_stage" });
+            } else if (evt.ruleId === "tier0.exec.host") {
+              void saveAppConfig({ ...cfg, executionMode: "host_native" });
+            } else if (evt.ruleId === "tier0.exec.auto") {
+              void saveAppConfig({ ...cfg, executionMode: "auto" });
+            } else if (evt.ruleId === "tier0.app.open") {
+              const appName = evt.actionLabel
+                .replace(/^启动本地应用\s*/, "")
+                .trim();
+              if (appName) void launchLocalApp(appName);
+            }
+          } else if (evt.type === "approval_required") {
+            setOrbState("waiting_approval");
+            setPendingApproval({
+              actionId: evt.actionId,
+              toolName: evt.toolName,
+              rawMechanicalParams: evt.rawMechanicalParams,
+              summary: evt.summary,
+            });
+          } else if (evt.type === "tool_result") {
+            setPendingApproval(null);
+            setHudMeta(`${evt.ok ? "PASSED" : "BLOCKED"} · ${evt.toolName}`);
+            setHudText(evt.summary);
+            setShowHud(true);
+          } else if (evt.type === "route") {
+            activeTurnIdRef.current = evt.turnId;
+            ttsRef.current?.stop();
+            setHudText("");
+            setHudMeta(`${evt.modelUsed} · ${evt.target}`);
+            setShowHud(true);
+            if (evt.target === "virtual_browser") {
+              void openDesktopWindow("pip-stage");
+            }
+          } else if (evt.type === "delta") {
+            if (
+              activeTurnIdRef.current &&
+              evt.turnId &&
+              evt.turnId !== activeTurnIdRef.current
+            ) {
+              activeTurnIdRef.current = evt.turnId;
+              setHudText(evt.text);
+            } else {
+              if (!activeTurnIdRef.current && evt.turnId) {
+                activeTurnIdRef.current = evt.turnId;
+              }
+              setHudText((prev) => prev + evt.text);
+            }
+            setShowHud(true);
+            if (shouldSpeak) {
+              ttsRef.current?.pushDelta(evt.text, cfg.voiceEngine);
+            }
+          } else if (evt.type === "usage") {
+            const totalTok = evt.inputTokens + evt.outputTokens;
+            const formatted =
+              totalTok >= 1000
+                ? `${(totalTok / 1000).toFixed(1)}k`
+                : String(totalTok);
+            setHudMeta(
+              (prev) =>
+                `${prev} · ${formatted} tok${evt.cachedInputTokens > 0 ? " · cached" : ""}`,
+            );
+          } else if (evt.type === "done") {
+            if (shouldSpeak) {
+              ttsRef.current?.flush(cfg.voiceEngine);
+            }
+          } else if (evt.type === "error") {
+            setHudText(
+              (prev) => `${prev ? `${prev}\n` : ""}ERR: ${evt.message}`,
+            );
+            setShowHud(true);
+          }
+        }),
+      ),
+    ];
 
     return () => {
+      alive = false;
       micRef.current?.stop();
       ttsRef.current?.stop();
-      for (const fn of unlisteners) fn();
+      for (const cleanup of cleanups) cleanup();
     };
   }, [startVoiceListening, stopVoiceListening, wakeCompanion]);
 

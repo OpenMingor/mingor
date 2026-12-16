@@ -18,6 +18,7 @@ import {
   pipStart,
   pipStop,
   saveSkill,
+  subscribeAsync,
 } from "../bridge";
 
 export function PipStageWindow(): React.ReactElement {
@@ -34,26 +35,22 @@ export function PipStageWindow(): React.ReactElement {
 
   useEffect(() => {
     void loadAppConfig().then(setConfig).catch(() => {});
-    let unlistenCfg: (() => void) | null = null;
-    void listenConfigUpdated(setConfig).then((fn) => {
-      unlistenCfg = fn;
-    });
-    let unlisten: (() => void) | null = null;
-    void listenPipFrame((evt) => {
-      setPipState(evt.state);
-      if (evt.url) {
-        setCurrentUrl(evt.url);
-        setUrlInput(evt.url);
-      }
-      if (evt.jpegBase64) {
-        setFrameB64(evt.jpegBase64);
-      }
-    }).then((fn) => {
-      unlisten = fn;
-    });
+    const unlistenCfg = subscribeAsync(() => listenConfigUpdated(setConfig));
+    const unlistenFrame = subscribeAsync(() =>
+      listenPipFrame((evt) => {
+        setPipState(evt.state);
+        if (evt.url) {
+          setCurrentUrl(evt.url);
+          setUrlInput(evt.url);
+        }
+        if (evt.jpegBase64) {
+          setFrameB64(evt.jpegBase64);
+        }
+      }),
+    );
     return () => {
-      unlisten?.();
-      unlistenCfg?.();
+      unlistenFrame();
+      unlistenCfg();
     };
   }, []);
 

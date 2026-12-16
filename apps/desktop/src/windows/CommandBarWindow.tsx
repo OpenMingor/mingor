@@ -13,6 +13,7 @@ import {
   loadAppConfig,
   runAutonomousAgent,
   submitUserTurn,
+  subscribeAsync,
 } from "../bridge";
 
 async function fileToAttachment(
@@ -57,10 +58,7 @@ export function CommandBarWindow(): React.ReactElement {
   useEffect(() => {
     inputRef.current?.focus();
     void loadAppConfig().then(setConfig).catch(() => {});
-    let unlisten: (() => void) | null = null;
-    void listenConfigUpdated(setConfig).then((fn) => {
-      unlisten = fn;
-    });
+    const unlistenCfg = subscribeAsync(() => listenConfigUpdated(setConfig));
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         void hideDesktopWindow("command-bar");
@@ -69,7 +67,7 @@ export function CommandBarWindow(): React.ReactElement {
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      unlisten?.();
+      unlistenCfg();
     };
   }, []);
 
