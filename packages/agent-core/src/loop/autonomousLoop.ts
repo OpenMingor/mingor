@@ -2,11 +2,13 @@ import crypto from "node:crypto";
 import type {
   ApprovalRequest,
   ChatStreamEvent,
+  DesktopContextSnapshot,
   MingorConfig,
   ModelProfile,
   SkillStep,
   UserTurnInput,
 } from "@mingor/shared";
+import { buildDesktopAwareSystemPrompt } from "../desktopContext.js";
 import { BrowserPipDriver, GuardedToolExecutor } from "@mingor/drivers";
 import { LoopAndBudgetGuard } from "@mingor/security-guard";
 import {
@@ -74,6 +76,7 @@ export interface AutonomousRunOptions {
   config: MingorConfig;
   profile: ModelProfile;
   apiKey?: string;
+  desktopContext?: DesktopContextSnapshot;
   emit: (evt: ChatStreamEvent) => void;
   signal?: AbortSignal;
   approvalTimeoutMs?: number;
@@ -154,7 +157,13 @@ export class AutonomousAgentLoop {
 
       const compacted = this.compactor.compact(stepRecords, config.costPolicy);
       const messages: LlmMessage[] = [
-        { role: "system", content: AGENT_LOOP_SYSTEM_PROMPT },
+        {
+          role: "system",
+          content: buildDesktopAwareSystemPrompt(
+            AGENT_LOOP_SYSTEM_PROMPT,
+            options.desktopContext,
+          ),
+        },
         {
           role: "user",
           content: turn.text,

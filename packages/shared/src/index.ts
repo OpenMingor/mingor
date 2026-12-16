@@ -222,6 +222,32 @@ export const UserTurnInputSchema = z.object({
 });
 export type UserTurnInput = z.infer<typeof UserTurnInputSchema>;
 
+export const DesktopWindowInfoSchema = z.object({
+  appName: z.string(),
+  appId: z.string().default(""),
+  windowTitle: z.string().default(""),
+  pid: z.number().int().nonnegative().optional(),
+});
+export type DesktopWindowInfo = z.infer<typeof DesktopWindowInfoSchema>;
+
+export const DesktopContextSnapshotSchema = z.object({
+  platform: z.enum(["macos", "windows", "linux"]).default("macos"),
+  capturedAt: z.number().nonnegative(),
+  privacyLocked: z.boolean().default(false),
+  activeWindow: DesktopWindowInfoSchema.nullable().default(null),
+  visibleWindows: z.array(DesktopWindowInfoSchema).max(12).default([]),
+  permissions: z.object({
+    microphone: z.boolean().default(false),
+    screenRecording: z.boolean().default(false),
+    accessibility: z.boolean().default(false),
+  }),
+  screenCaptureAttached: z.boolean().default(false),
+  screenCaptureNote: z.string().optional(),
+});
+export type DesktopContextSnapshot = z.infer<
+  typeof DesktopContextSnapshotSchema
+>;
+
 export const ActionRiskLevelSchema = z.enum([
   "read_only",
   "mutating",

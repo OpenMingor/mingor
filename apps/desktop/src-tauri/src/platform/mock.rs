@@ -1,10 +1,10 @@
 use std::sync::RwLock;
 
 use super::traits::{
-    AccessibilityProvider, ApplicationLauncher, DesktopPlatform, DisplayNormalizedCoord,
-    ExternalWindowRef, FocusTracker, ForegroundAppInfo, InputController, MouseButton,
-    PermissionManager, PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor,
-    UiTreeSnapshot,
+    AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
+    DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
+    InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
+    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, UiTreeSnapshot,
 };
 
 /// Headless cross-platform mock used in automated CI tests across macOS/Windows/Linux.
@@ -109,6 +109,28 @@ impl ApplicationLauncher for MockPlatform {
             return Err(PlatformError::Internal("empty app name".into()));
         }
         Ok(())
+    }
+}
+
+impl ScreenPerceptionProvider for MockPlatform {
+    fn list_visible_windows(&self, max_count: usize) -> PlatformResult<Vec<DesktopWindowInfo>> {
+        let fg = self
+            .foreground
+            .read()
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+        if fg.is_mingor_self || max_count == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(vec![DesktopWindowInfo {
+            app_name: fg.app_name.clone(),
+            app_id: fg.app_id.clone(),
+            window_title: fg.window_title.clone(),
+            pid: if fg.pid > 0 { Some(fg.pid) } else { None },
+        }])
+    }
+
+    fn capture_active_screen(&self, _max_dimension_px: u32) -> PlatformResult<CapturedScreenFrame> {
+        Err(PlatformError::PermissionDenied("mock_headless".into()))
     }
 }
 

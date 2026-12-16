@@ -1,4 +1,5 @@
 export * from "./decisionPlane.js";
+export * from "./desktopContext.js";
 export * from "./contextCompactor.js";
 export * from "./steeringAndAuth.js";
 export * from "./llm/client.js";

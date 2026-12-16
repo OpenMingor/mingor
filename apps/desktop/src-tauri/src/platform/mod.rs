@@ -22,6 +22,7 @@ pub fn create_desktop_platform() -> Arc<dyn DesktopPlatform> {
             app_name: "Mingor".into(),
             window_title: "Mingor".into(),
             is_mingor_self: true,
+            pid: 0,
         }))
     }
 }
@@ -40,6 +41,7 @@ mod tests {
             app_name: "Safari".into(),
             window_title: "Docs".into(),
             is_mingor_self: false,
+            pid: 1001,
         });
 
         mock.record_external_target(ExternalWindowRef {
@@ -70,6 +72,7 @@ mod tests {
             app_name: "1Password".into(),
             window_title: "Vault".into(),
             is_mingor_self: false,
+            pid: 3001,
         });
 
         let blacklist = vec!["1Password".to_string(), "Bitwarden".to_string()];
@@ -80,6 +83,7 @@ mod tests {
             app_name: "Visual Studio Code".into(),
             window_title: "main.rs".into(),
             is_mingor_self: false,
+            pid: 3002,
         });
         assert!(!mock.is_privacy_locked(&blacklist).unwrap());
     }

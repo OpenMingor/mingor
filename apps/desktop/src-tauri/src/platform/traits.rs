@@ -61,6 +61,41 @@ pub struct ForegroundAppInfo {
     pub app_name: String,
     pub window_title: String,
     pub is_mingor_self: bool,
+    #[serde(default)]
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopWindowInfo {
+    pub app_name: String,
+    pub app_id: String,
+    pub window_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopContextSnapshot {
+    pub platform: &'static str,
+    pub captured_at: u64,
+    pub privacy_locked: bool,
+    pub active_window: Option<DesktopWindowInfo>,
+    pub visible_windows: Vec<DesktopWindowInfo>,
+    pub permissions: PermissionStatus,
+    pub screen_capture_attached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_capture_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedScreenFrame {
+    pub mime_type: String,
+    pub base64_data: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +177,17 @@ pub trait ApplicationLauncher: Send + Sync {
     fn launch_app(&self, app_name: &str) -> PlatformResult<()>;
 }
 
+pub trait ScreenPerceptionProvider: Send + Sync {
+    /// Returns visible top-level external windows ordered front-to-back (Z-order),
+    /// strictly excluding Mingor's own windows.
+    fn list_visible_windows(&self, max_count: usize) -> PlatformResult<Vec<DesktopWindowInfo>>;
+
+    /// Captures a scaled JPEG snapshot of the active display on demand.
+    /// Must fail cleanly with `PlatformError::PermissionDenied` when OS screen capture
+    /// permission is not granted.
+    fn capture_active_screen(&self, max_dimension_px: u32) -> PlatformResult<CapturedScreenFrame>;
+}
+
 pub trait DesktopPlatform:
     FocusTracker
     + PrivacyMonitor
@@ -149,6 +195,7 @@ pub trait DesktopPlatform:
     + AccessibilityProvider
     + InputController
     + ApplicationLauncher
+    + ScreenPerceptionProvider
     + Send
     + Sync
 {

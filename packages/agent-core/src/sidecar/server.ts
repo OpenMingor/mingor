@@ -14,6 +14,7 @@ import {
 } from "@mingor/security-guard";
 import {
   ChatStreamEventSchema,
+  DesktopContextSnapshotSchema,
   MingorConfigSchema,
   MingorSkillSchema,
   ModelProfileSchema,
@@ -22,7 +23,9 @@ import {
   VoiceEngineConfigSchema,
   getProviderPreset,
   type ChatStreamEvent,
+  type DesktopContextSnapshot,
 } from "@mingor/shared";
+import { buildDesktopAwareSystemPrompt } from "../desktopContext.js";
 import { UnifiedLlmClient } from "../llm/client.js";
 import { AutonomousAgentLoop } from "../loop/autonomousLoop.js";
 import { SkillCacheEngine } from "../skills/skillCache.js";
@@ -38,6 +41,7 @@ const ChatRequestBodySchema = z.object({
   turn: UserTurnInputSchema,
   config: MingorConfigSchema,
   apiKey: OptionalApiKeySchema,
+  desktopContext: DesktopContextSnapshotSchema.optional(),
   history: z
     .array(
       z.object({
@@ -628,7 +632,7 @@ export async function startAuthenticatedSidecar(options: {
         return;
       }
 
-      const { turn, config, apiKey } = body;
+      const { turn, config, apiKey, desktopContext } = body;
       const routeDecision = router.route(turn, config.executionMode);
       const profile = config.modelRouting.simpleMode
         ? config.modelRouting.defaultProfile
@@ -659,6 +663,7 @@ export async function startAuthenticatedSidecar(options: {
           config,
           profile,
           apiKey,
+          desktopContext,
           signal: controller.signal,
           emit: (evt) => writeSseEvent(res, evt),
         });
@@ -690,7 +695,7 @@ export async function startAuthenticatedSidecar(options: {
         return;
       }
 
-      const { turn, config, apiKey, history } = body;
+      const { turn, config, apiKey, history, desktopContext } = body;
 
       // Tier 0 deterministic local shortcut interception (0 LLM tokens, < 20ms)
       if (config.costPolicy.enableLocalTier0Rules && turn.attachments.length === 0) {
@@ -768,40 +773,77 @@ export async function startAuthenticatedSidecar(options: {
       const controller = new AbortController();
       activeControllers.set(turn.turnId, controller);
 
-      try {
+      const runStreamAttempt = async (
+        attachmentsToSend: typeof turn.attachments,
+        ctxToSend: DesktopContextSnapshot | undefined,
+      ): Promise<boolean> => {
+        const systemPrompt = buildDesktopAwareSystemPrompt(
+          SYSTEM_PROMPT,
+          ctxToSend,
+        );
         const messages = [
-          { role: "system" as const, content: SYSTEM_PROMPT },
+          { role: "system" as const, content: systemPrompt },
           ...history.slice(-8),
           {
             role: "user" as const,
             content: turn.text,
-            attachments: turn.attachments,
+            attachments: attachmentsToSend,
           },
         ];
 
-        for await (const chunk of llm.streamCompletion({
-          profile,
-          apiKey,
-          messages,
-          enablePromptCaching: config.costPolicy.enablePromptCaching,
-          signal: controller.signal,
-        })) {
-          if (chunk.type === "delta") {
-            writeSseEvent(res, {
-              type: "delta",
-              turnId: turn.turnId,
-              text: chunk.text,
-            });
-          } else if (chunk.type === "usage") {
-            writeSseEvent(res, {
-              type: "usage",
-              turnId: turn.turnId,
-              inputTokens: chunk.inputTokens,
-              outputTokens: chunk.outputTokens,
-              cachedInputTokens: chunk.cachedInputTokens,
-            });
+        let emittedAnyDelta = false;
+        try {
+          for await (const chunk of llm.streamCompletion({
+            profile,
+            apiKey,
+            messages,
+            enablePromptCaching: config.costPolicy.enablePromptCaching,
+            signal: controller.signal,
+          })) {
+            if (chunk.type === "delta") {
+              emittedAnyDelta = true;
+              writeSseEvent(res, {
+                type: "delta",
+                turnId: turn.turnId,
+                text: chunk.text,
+              });
+            } else if (chunk.type === "usage") {
+              writeSseEvent(res, {
+                type: "usage",
+                turnId: turn.turnId,
+                inputTokens: chunk.inputTokens,
+                outputTokens: chunk.outputTokens,
+                cachedInputTokens: chunk.cachedInputTokens,
+              });
+            }
           }
+          return true;
+        } catch (err) {
+          const hasAutoScreen = attachmentsToSend.some(
+            (a) => a.source === "screen_frame",
+          );
+          if (!emittedAnyDelta && hasAutoScreen && !controller.signal.aborted) {
+            // Gracefully fall back to text + structured window telemetry if
+            // the configured model endpoint rejects multimodal image payloads.
+            const nonAutoAttachments = attachmentsToSend.filter(
+              (a) => a.source !== "screen_frame",
+            );
+            const fallbackCtx: DesktopContextSnapshot | undefined = ctxToSend
+              ? {
+                  ...ctxToSend,
+                  screenCaptureAttached: false,
+                  screenCaptureNote:
+                    "Auto screen snapshot was stripped because the configured model endpoint rejected image input; rely on active_window and visible_windows metadata.",
+                }
+              : undefined;
+            return runStreamAttempt(nonAutoAttachments, fallbackCtx);
+          }
+          throw err;
         }
+      };
+
+      try {
+        await runStreamAttempt(turn.attachments, desktopContext);
         writeSseEvent(res, { type: "done", turnId: turn.turnId });
       } catch (err) {
         writeSseEvent(res, {
