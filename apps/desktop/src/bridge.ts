@@ -244,6 +244,50 @@ export async function replaySkill(
   return invoke("replay_skill", { id });
 }
 
+export interface RuntimeBootstrapInfo {
+  appName: string;
+  org: string;
+  platformName: string;
+  permissions: {
+    microphone: boolean;
+    screenRecording: boolean;
+    accessibility: boolean;
+  };
+  killSwitchLocked: boolean;
+  sidecarTokenReady: boolean;
+}
+
+export async function getRuntimeBootstrap(): Promise<RuntimeBootstrapInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      appName: "Mingor",
+      org: "OpenMingor",
+      platformName: "browser-preview",
+      permissions: {
+        microphone: true,
+        screenRecording: false,
+        accessibility: false,
+      },
+      killSwitchLocked: false,
+      sidecarTokenReady: true,
+    };
+  }
+  return invoke<RuntimeBootstrapInfo>("get_runtime_bootstrap");
+}
+
+export async function runAutonomousAgent(turn: UserTurnInput): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("run_autonomous_agent", { turn });
+}
+
+export async function steerAutonomousAgent(
+  disposition: "steer" | "abort",
+  turn: UserTurnInput,
+): Promise<boolean> {
+  if (!isTauriRuntime()) return true;
+  return invoke<boolean>("steer_autonomous_agent", { disposition, turn });
+}
+
 export async function submitUserTurn(
   turn: UserTurnInput,
   history: ChatHistoryItem[],

@@ -19,6 +19,7 @@ import {
   type TtsMode,
 } from "@mingor/shared";
 import { StreamingSpeechPlayer } from "../voice/voiceEngine";
+import { OnboardingWizard } from "./OnboardingWizard";
 import {
   clearAuditTimeline,
   deleteProviderSecret,
@@ -56,10 +57,18 @@ export function SettingsWindow(): React.ReactElement {
   const [mcpArgs, setMcpArgs] = useState("-y @modelcontextprotocol/server-filesystem");
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [skills, setSkills] = useState<MingorSkill[]>([]);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const previewPlayer = useMemo(() => new StreamingSpeechPlayer(), []);
 
   useEffect(() => {
-    void loadAppConfig().then(setConfig).catch(() => {});
+    void loadAppConfig()
+      .then((loaded) => {
+        setConfig(loaded);
+        if (!loaded.onboardingCompleted) {
+          setShowOnboarding(true);
+        }
+      })
+      .catch(() => {});
     void listConfiguredProviders().then(setConfiguredKeys).catch(() => {});
   }, []);
 
@@ -188,9 +197,28 @@ export function SettingsWindow(): React.ReactElement {
         </nav>
 
         {statusBanner && <div className="sidebar-toast">{statusBanner}</div>}
+        <button
+          type="button"
+          className="mini-btn"
+          onClick={() => setShowOnboarding(true)}
+        >
+          重新运行 3 步引导
+        </button>
       </aside>
 
       <main className="settings-content">
+        {showOnboarding && (
+          <OnboardingWizard
+            config={config}
+            onSkip={() => setShowOnboarding(false)}
+            onComplete={async (updated) => {
+              await persistConfig(updated, "3 步开箱配置已完成，明哥已准备就绪！");
+              const list = await listConfiguredProviders();
+              setConfiguredKeys(list);
+              setShowOnboarding(false);
+            }}
+          />
+        )}
         {tab === "models" && (
           <section className="panel">
             <h2>自定义 LLM 服务商（BYOK & Local-First）</h2>

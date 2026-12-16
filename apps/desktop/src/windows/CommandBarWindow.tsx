@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { ExecutionMode, ImageAttachment } from "@mingor/shared";
-import { hideDesktopWindow, submitUserTurn } from "../bridge";
+import {
+  hideDesktopWindow,
+  runAutonomousAgent,
+  submitUserTurn,
+} from "../bridge";
 
 async function fileToAttachment(
   file: File,
@@ -34,6 +38,7 @@ export function CommandBarWindow(): React.ReactElement {
   const [overrideMode, setOverrideMode] = useState<ExecutionMode | "default">(
     "default",
   );
+  const [autonomousMode, setAutonomousMode] = useState(false);
   const [sending, setSending] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -94,17 +99,19 @@ export function CommandBarWindow(): React.ReactElement {
     }
 
     try {
-      await submitUserTurn(
-        {
-          turnId: `turn-${Date.now()}`,
-          inputChannel: "text",
-          text: cleanText,
-          attachments,
-          overrideExecutionMode: effectiveOverride,
-          timestamp: Date.now(),
-        },
-        [],
-      );
+      const payload = {
+        turnId: `turn-${Date.now()}`,
+        inputChannel: "text" as const,
+        text: cleanText,
+        attachments,
+        overrideExecutionMode: effectiveOverride,
+        timestamp: Date.now(),
+      };
+      if (autonomousMode) {
+        await runAutonomousAgent(payload);
+      } else {
+        await submitUserTurn(payload, []);
+      }
       setText("");
       setAttachments([]);
       setOverrideMode("default");
@@ -182,7 +189,17 @@ export function CommandBarWindow(): React.ReactElement {
       )}
 
       <div className="command-bar-footer">
-        <span className="hint-text">ESC 隐藏 · 支持 /host /virtual 单次覆盖</span>
+        <div className="cmd-mode-pills">
+          <button
+            type="button"
+            className={`mini-btn ${autonomousMode ? "active" : ""}`}
+            onClick={() => setAutonomousMode((v) => !v)}
+            title="开启后由 AutonomousAgentLoop 多步自动调用工具与画中画小窗"
+          >
+            {autonomousMode ? "✓ 自主多步执行" : "极速单轮模式"}
+          </button>
+          <span className="hint-text">ESC 隐藏 · /host /virtual</span>
+        </div>
         <button
           type="button"
           className="primary-btn"
