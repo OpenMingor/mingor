@@ -1,0 +1,143 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenBudgetPolicy {
+    pub preset: String,
+    pub max_steps_per_task: u32,
+    pub max_tokens_per_task: u32,
+    pub max_image_dimension_px: u32,
+    pub keep_raw_visual_history_steps: u32,
+    pub enable_prompt_caching: bool,
+    pub enable_local_tier0_rules: bool,
+    pub max_loop_stagnation_steps: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProfile {
+    pub provider_id: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRoutingConfig {
+    pub simple_mode: bool,
+    pub default_profile: ModelProfile,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_brain_profile: Option<ModelProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_brain_profile: Option<ModelProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision_eye_profile: Option<ModelProfile>,
+    pub decision_plane_mode: String,
+    pub decision_model: String,
+}
+
+/// Non-secret local preferences persisted under user config directory.
+/// API keys are strictly forbidden here and stored exclusively via `security::secret_store`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MingorConfig {
+    pub output_mode: String,
+    pub execution_mode: String,
+    pub mic_trigger_mode: String,
+    pub orb_theme_id: String,
+    pub orb_size_px: u32,
+    pub cost_policy: TokenBudgetPolicy,
+    pub model_routing: ModelRoutingConfig,
+    pub privacy_blacklist_apps: Vec<String>,
+}
+
+impl Default for MingorConfig {
+    fn default() -> Self {
+        Self {
+            output_mode: "smart_follow".into(),
+            execution_mode: "auto".into(),
+            mic_trigger_mode: "push_to_talk".into(),
+            orb_theme_id: "aurora-fluid".into(),
+            orb_size_px: 68,
+            cost_policy: TokenBudgetPolicy {
+                preset: "balanced".into(),
+                max_steps_per_task: 15,
+                max_tokens_per_task: 50_000,
+                max_image_dimension_px: 1280,
+                keep_raw_visual_history_steps: 1,
+                enable_prompt_caching: true,
+                enable_local_tier0_rules: true,
+                max_loop_stagnation_steps: 3,
+            },
+            model_routing: ModelRoutingConfig {
+                simple_mode: true,
+                default_profile: ModelProfile {
+                    provider_id: "deepseek".into(),
+                    model: "deepseek-chat".into(),
+                    base_url: Some("https://api.deepseek.com/v1".into()),
+                },
+                fast_brain_profile: None,
+                action_brain_profile: None,
+                vision_eye_profile: None,
+                decision_plane_mode: "auto_fallback".into(),
+                decision_model: "gemini-decision-2".into(),
+            },
+            privacy_blacklist_apps: vec![
+                "1Password".into(),
+                "Bitwarden".into(),
+                "Keychain Access".into(),
+                "KeePassXC".into(),
+            ],
+        }
+    }
+}
+
+pub fn config_file_path() -> Result<PathBuf, String> {
+    let base = dirs::config_dir()
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| "Unable to locate user config directory".to_string())?;
+    Ok(base.join("mingor").join("config.json"))
+}
+
+pub fn load_config_from_path(path: &PathBuf) -> MingorConfig {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return MingorConfig::default();
+    };
+    serde_json::from_str::<MingorConfig>(&raw).unwrap_or_default()
+}
+
+pub fn save_config_to_path(path: &PathBuf, cfg: &MingorConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_config_from_path, save_config_to_path, MingorConfig};
+
+    #[test]
+    fn config_round_trip_never_contains_secret_fields() {
+        let dir = std::env::temp_dir().join("mingor_config_unit_test");
+        let path = dir.join("config.json");
+        let mut cfg = MingorConfig::default();
+        cfg.orb_theme_id = "minimal-halo".into();
+        cfg.execution_mode = "virtual_stage".into();
+
+        save_config_to_path(&path, &cfg).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("apiKey"));
+        assert!(!raw.contains("secret"));
+
+        let loaded = load_config_from_path(&path);
+        assert_eq!(loaded.orb_theme_id, "minimal-halo");
+        assert_eq!(loaded.execution_mode, "virtual_stage");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

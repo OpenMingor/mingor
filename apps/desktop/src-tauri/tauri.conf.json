@@ -15,14 +15,45 @@
       {
         "label": "orb",
         "title": "Mingor",
-        "width": 440,
-        "height": 540,
+        "url": "index.html?window=orb",
+        "width": 340,
+        "height": 380,
         "resizable": false,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
         "shadow": false,
-        "center": true
+        "center": false,
+        "x": 1000,
+        "y": 460
+      },
+      {
+        "label": "command-bar",
+        "title": "Mingor Quick Command",
+        "url": "index.html?window=command-bar",
+        "width": 620,
+        "height": 230,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "shadow": true,
+        "center": true,
+        "visible": false,
+        "skipTaskbar": true
+      },
+      {
+        "label": "settings",
+        "title": "Mingor Settings",
+        "url": "index.html?window=settings",
+        "width": 860,
+        "height": 640,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "center": true,
+        "visible": false
       }
     ],
     "security": {

@@ -1,18 +1,43 @@
+pub mod config;
 pub mod platform;
 pub mod security;
+pub mod sidecar;
 
-use serde::Serialize;
-use std::sync::Arc;
-use tauri::State;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::sync::{Arc, RwLock};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+use config::{
+    config_file_path, load_config_from_path, save_config_to_path, MingorConfig, ModelProfile,
+};
 use platform::traits::{DesktopPlatform, PermissionStatus};
 use security::kill_switch::KillSwitch;
 use security::session_token::generate_session_token;
+use sidecar::SidecarManager;
+
+const KNOWN_PROVIDERS: &[&str] = &[
+    "deepseek",
+    "qwen",
+    "glm",
+    "kimi",
+    "siliconflow",
+    "ollama",
+    "openai",
+    "anthropic",
+    "gemini",
+    "openrouter",
+    "custom_openai",
+];
 
 pub struct AppRuntimeState {
     pub platform: Arc<dyn DesktopPlatform>,
     pub kill_switch: Arc<KillSwitch>,
     pub session_token: String,
+    pub sidecar: Arc<SidecarManager>,
+    pub config: RwLock<MingorConfig>,
+    pub http: reqwest::Client,
 }
 
 #[derive(Debug, Serialize)]
@@ -24,6 +49,63 @@ pub struct RuntimeBootstrapInfo {
     pub permissions: PermissionStatus,
     pub kill_switch_locked: bool,
     pub sidecar_token_ready: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAttachmentPayload {
+    pub id: String,
+    pub mime_type: String,
+    pub base64_data: String,
+    pub width: u32,
+    pub height: u32,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserTurnPayload {
+    pub turn_id: String,
+    pub input_channel: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<ImageAttachmentPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub override_execution_mode: Option<String>,
+    pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItem {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTestResponse {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub provider_id: String,
+    pub model: String,
+    pub message: String,
+}
+
+fn toggle_window_visibility(app: &AppHandle, label: &str) -> Result<bool, String> {
+    let win = app
+        .get_webview_window(label)
+        .ok_or_else(|| format!("Window not found: {label}"))?;
+    let visible = win.is_visible().map_err(|e| e.to_string())?;
+    if visible {
+        win.hide().map_err(|e| e.to_string())?;
+        Ok(false)
+    } else {
+        let _ = win.center();
+        win.show().map_err(|e| e.to_string())?;
+        let _ = win.set_focus();
+        Ok(true)
+    }
 }
 
 #[tauri::command]
@@ -39,9 +121,66 @@ fn get_runtime_bootstrap(state: State<'_, AppRuntimeState>) -> RuntimeBootstrapI
 }
 
 #[tauri::command]
-fn trigger_emergency_stop(state: State<'_, AppRuntimeState>) -> bool {
+fn load_config(state: State<'_, AppRuntimeState>) -> Result<MingorConfig, String> {
+    state
+        .config
+        .read()
+        .map(|g| g.clone())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_config(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+    new_config: MingorConfig,
+) -> Result<MingorConfig, String> {
+    let path = config_file_path()?;
+    save_config_to_path(&path, &new_config)?;
+    {
+        let mut guard = state.config.write().map_err(|e| e.to_string())?;
+        *guard = new_config.clone();
+    }
+    let _ = app.emit("mingor://config-updated", &new_config);
+    Ok(new_config)
+}
+
+#[tauri::command]
+fn open_window(app: AppHandle, label: String) -> Result<(), String> {
+    let win = app
+        .get_webview_window(&label)
+        .ok_or_else(|| format!("Window not found: {label}"))?;
+    win.show().map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_window(app: AppHandle, label: String) -> Result<(), String> {
+    let win = app
+        .get_webview_window(&label)
+        .ok_or_else(|| format!("Window not found: {label}"))?;
+    win.hide().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toggle_command_bar(app: AppHandle) -> Result<bool, String> {
+    toggle_window_visibility(&app, "command-bar")
+}
+
+#[tauri::command]
+async fn trigger_emergency_stop(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<bool, String> {
     state.kill_switch.trigger_emergency_stop();
-    state.kill_switch.is_locked()
+    state.sidecar.emergency_stop().await;
+    let _ = app.emit("mingor://orb-state", "idle");
+    let _ = app.emit(
+        "mingor://hud-notice",
+        "已触发硬件级急停（Kill Switch），所有操控与在途流式任务已熔断。",
+    );
+    Ok(state.kill_switch.is_locked())
 }
 
 #[tauri::command]
@@ -49,29 +188,213 @@ fn save_provider_secret(provider_id: String, secret: String) -> Result<(), Strin
     if provider_id.trim().is_empty() || secret.trim().is_empty() {
         return Err("provider_id and secret must not be empty".into());
     }
-    security::secret_store::store_api_key(&provider_id, &secret)
+    security::secret_store::store_api_key(provider_id.trim(), secret.trim())
 }
 
 #[tauri::command]
-fn has_provider_secret(provider_id: String) -> Result<bool, String> {
-    security::secret_store::load_api_key(&provider_id).map(|opt| opt.is_some())
+fn delete_provider_secret(provider_id: String) -> Result<(), String> {
+    security::secret_store::delete_api_key(provider_id.trim())
+}
+
+#[tauri::command]
+fn list_configured_providers() -> Vec<String> {
+    let mut configured = Vec::new();
+    for id in KNOWN_PROVIDERS {
+        if *id == "ollama" {
+            configured.push((*id).to_string());
+            continue;
+        }
+        if matches!(security::secret_store::load_api_key(id), Ok(Some(_))) {
+            configured.push((*id).to_string());
+        }
+    }
+    configured
+}
+
+#[tauri::command]
+async fn test_provider_connection(
+    state: State<'_, AppRuntimeState>,
+    profile: ModelProfile,
+) -> Result<ConnectionTestResponse, String> {
+    let api_key = if profile.provider_id == "ollama" {
+        None
+    } else {
+        security::secret_store::load_api_key(&profile.provider_id)?
+    };
+
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .post(format!("{}/v1/test-connection", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({
+            "profile": profile,
+            "apiKey": api_key,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Sidecar request error: {e}"))?;
+
+    res.json::<ConnectionTestResponse>()
+        .await
+        .map_err(|e| format!("Invalid test-connection payload: {e}"))
+}
+
+#[tauri::command]
+async fn submit_user_turn(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+    turn: UserTurnPayload,
+    history: Vec<HistoryItem>,
+) -> Result<(), String> {
+    let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
+
+    let provider_id = cfg.model_routing.default_profile.provider_id.clone();
+    let api_key = if provider_id == "ollama" {
+        None
+    } else {
+        security::secret_store::load_api_key(&provider_id)?
+    };
+
+    let _ = app.emit("mingor://orb-state", "thinking");
+
+    // 0-Key first-minute sandbox: never block users who haven't added an API key yet
+    if provider_id != "ollama" && api_key.is_none() {
+        let guidance = format!(
+            "【0-Key 体验沙盒】已收到指令「{}」（附带 {} 张图，当前执行模式: {}）。\n\n点击悬浮球下方「设置」填入任意国内外模型 API Key（DeepSeek / 通义千问 / 智谱 / Kimi / OpenAI / Claude / Gemini，或切换本地免费 Ollama），即可立刻激活真实流式对话！",
+            if turn.text.is_empty() { "图片指令" } else { &turn.text },
+            turn.attachments.len(),
+            cfg.execution_mode
+        );
+        let _ = app.emit(
+            "mingor://chat-stream",
+            serde_json::json!({
+                "type": "delta",
+                "turnId": turn.turn_id,
+                "text": guidance
+            }),
+        );
+        let _ = app.emit(
+            "mingor://chat-stream",
+            serde_json::json!({ "type": "done", "turnId": turn.turn_id }),
+        );
+        let _ = app.emit("mingor://orb-state", "idle");
+        return Ok(());
+    }
+
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let response = state
+        .http
+        .post(format!("{}/v1/chat/stream", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({
+            "turn": turn,
+            "config": cfg,
+            "apiKey": api_key,
+            "history": history,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed connecting to Agent Core sidecar: {e}"))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        let _ = app.emit("mingor://orb-state", "idle");
+        return Err(format!("Sidecar rejected turn ({status}): {body}"));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+
+    while let Some(chunk_res) = stream.next().await {
+        let bytes = chunk_res.map_err(|e| format!("Stream read failed: {e}"))?;
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+
+        while let Some(pos) = buffer.find('\n') {
+            let line = buffer[..pos].trim_end_matches('\r').to_string();
+            buffer.drain(..=pos);
+            if let Some(payload) = line.strip_prefix("data:") {
+                let trimmed = payload.trim();
+                if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    let _ = app.emit("mingor://chat-stream", json_val);
+                }
+            }
+        }
+    }
+
+    let _ = app.emit("mingor://orb-state", "idle");
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let session_token = generate_session_token();
+    let initial_cfg = config_file_path()
+        .map(|p| load_config_from_path(&p))
+        .unwrap_or_default();
+
     let runtime = AppRuntimeState {
         platform: platform::create_desktop_platform(),
         kill_switch: Arc::new(KillSwitch::new()),
-        session_token: generate_session_token(),
+        sidecar: Arc::new(SidecarManager::new(session_token.clone())),
+        session_token,
+        config: RwLock::new(initial_cfg),
+        http: reqwest::Client::new(),
     };
 
+    let cmd_bar_shortcut: Option<Shortcut> = "CommandOrControl+Shift+Space".parse().ok();
+    let handler_shortcut = cmd_bar_shortcut;
+
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, shortcut, event| {
+                    if event.state() == ShortcutState::Pressed
+                        && handler_shortcut.as_ref() == Some(shortcut)
+                    {
+                        let _ = toggle_window_visibility(app, "command-bar");
+                    }
+                })
+                .build(),
+        )
+        .on_window_event(|window, event| {
+            // Keep secondary windows reusable by hiding instead of destroying on close
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let label = window.label();
+                if label == "settings" || label == "command-bar" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .setup(move |app| {
+            // Register standard OS-safe global shortcut (Cmd+Shift+Space on macOS, Ctrl+Shift+Space on Windows)
+            if let Some(sc) = cmd_bar_shortcut {
+                let _ = app.global_shortcut().register(sc);
+            }
+            Ok(())
+        })
         .manage(runtime)
         .invoke_handler(tauri::generate_handler![
             get_runtime_bootstrap,
+            load_config,
+            save_config,
+            open_window,
+            hide_window,
+            toggle_command_bar,
             trigger_emergency_stop,
             save_provider_secret,
-            has_provider_secret,
+            delete_provider_secret,
+            list_configured_providers,
+            test_provider_connection,
+            submit_user_turn,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mingor desktop shell");
