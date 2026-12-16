@@ -398,6 +398,17 @@ export async function startAuthenticatedSidecar(options: {
         modelUsed: profile.model,
       });
 
+      if (profile.providerId !== "ollama" && (!apiKey || apiKey.trim().length === 0)) {
+        writeSseEvent(res, {
+          type: "delta",
+          turnId: turn.turnId,
+          text: `【0-Key 体验沙盒】已收到「${turn.text || "图片指令"}」（当前路由: ${routeDecision.target}）。点击悬浮球下方「设置」填入任意国内外模型 API Key 或切换本地免费 Ollama，即可激活完整流式对话！（提示：直接说“现在几点”“静音”“打开计算器”可在 0-Key 模式下零 Token 立即执行）`,
+        });
+        writeSseEvent(res, { type: "done", turnId: turn.turnId });
+        res.end();
+        return;
+      }
+
       const controller = new AbortController();
       activeControllers.set(turn.turnId, controller);
 
