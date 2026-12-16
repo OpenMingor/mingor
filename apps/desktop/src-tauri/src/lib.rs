@@ -29,6 +29,8 @@ const KNOWN_PROVIDERS: &[&str] = &[
     "gemini",
     "openrouter",
     "custom_openai",
+    "voice_stt",
+    "voice_tts",
 ];
 
 pub struct AppRuntimeState {
@@ -211,6 +213,108 @@ fn list_configured_providers() -> Vec<String> {
     configured
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceTranscribeResponse {
+    pub text: String,
+    pub latency_ms: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceSynthesizeResponse {
+    pub audio_base64: String,
+    pub mime_type: String,
+    pub latency_ms: u64,
+}
+
+fn load_voice_key_or_default(
+    dedicated_slot: &str,
+    default_provider: &str,
+) -> Result<Option<String>, String> {
+    if let Some(key) = security::secret_store::load_api_key(dedicated_slot)? {
+        return Ok(Some(key));
+    }
+    if default_provider == "ollama" {
+        return Ok(None);
+    }
+    security::secret_store::load_api_key(default_provider)
+}
+
+#[tauri::command]
+async fn transcribe_voice(
+    state: State<'_, AppRuntimeState>,
+    audio_base64: String,
+    mime_type: String,
+) -> Result<VoiceTranscribeResponse, String> {
+    let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
+    let api_key =
+        load_voice_key_or_default("voice_stt", &cfg.model_routing.default_profile.provider_id)?;
+    let endpoint = state.sidecar.get_or_spawn().await?;
+
+    let res = state
+        .http
+        .post(format!("{}/v1/voice/transcribe", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({
+            "audioBase64": audio_base64,
+            "mimeType": mime_type,
+            "voiceConfig": cfg.voice_engine,
+            "apiKey": api_key,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Sidecar STT request error: {e}"))?;
+
+    if !res.status().is_success() {
+        let body = res.text().await.unwrap_or_default();
+        return Err(format!("STT failed: {body}"));
+    }
+
+    res.json::<VoiceTranscribeResponse>()
+        .await
+        .map_err(|e| format!("Invalid STT payload: {e}"))
+}
+
+#[tauri::command]
+async fn synthesize_voice(
+    state: State<'_, AppRuntimeState>,
+    text: String,
+) -> Result<VoiceSynthesizeResponse, String> {
+    let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
+    let api_key =
+        load_voice_key_or_default("voice_tts", &cfg.model_routing.default_profile.provider_id)?;
+    let endpoint = state.sidecar.get_or_spawn().await?;
+
+    let res = state
+        .http
+        .post(format!("{}/v1/voice/synthesize", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({
+            "text": text,
+            "voiceConfig": cfg.voice_engine,
+            "apiKey": api_key,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Sidecar TTS request error: {e}"))?;
+
+    if !res.status().is_success() {
+        let body = res.text().await.unwrap_or_default();
+        return Err(format!("TTS failed: {body}"));
+    }
+
+    res.json::<VoiceSynthesizeResponse>()
+        .await
+        .map_err(|e| format!("Invalid TTS payload: {e}"))
+}
+
 #[tauri::command]
 async fn test_provider_connection(
     state: State<'_, AppRuntimeState>,
@@ -350,16 +454,27 @@ pub fn run() {
     };
 
     let cmd_bar_shortcut: Option<Shortcut> = "CommandOrControl+Shift+Space".parse().ok();
-    let handler_shortcut = cmd_bar_shortcut;
+    let voice_shortcut: Option<Shortcut> = "Alt+Space".parse().ok();
+    let handler_cmd = cmd_bar_shortcut;
+    let handler_voice = voice_shortcut;
 
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
-                    if event.state() == ShortcutState::Pressed
-                        && handler_shortcut.as_ref() == Some(shortcut)
+                    if handler_cmd.as_ref() == Some(shortcut)
+                        && event.state() == ShortcutState::Pressed
                     {
                         let _ = toggle_window_visibility(app, "command-bar");
+                    } else if handler_voice.as_ref() == Some(shortcut) {
+                        let phase = match event.state() {
+                            ShortcutState::Pressed => "pressed",
+                            ShortcutState::Released => "released",
+                        };
+                        let _ = app.emit(
+                            "mingor://voice-hotkey",
+                            serde_json::json!({ "phase": phase }),
+                        );
                     }
                 })
                 .build(),
@@ -375,9 +490,12 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            // Register standard OS-safe global shortcut (Cmd+Shift+Space on macOS, Ctrl+Shift+Space on Windows)
+            // Register standard OS-safe global shortcuts (never WH_KEYBOARD_LL)
             if let Some(sc) = cmd_bar_shortcut {
                 let _ = app.global_shortcut().register(sc);
+            }
+            if let Some(vsc) = voice_shortcut {
+                let _ = app.global_shortcut().register(vsc);
             }
             Ok(())
         })
@@ -394,6 +512,8 @@ pub fn run() {
             delete_provider_secret,
             list_configured_providers,
             test_provider_connection,
+            transcribe_voice,
+            synthesize_voice,
             submit_user_turn,
         ])
         .run(tauri::generate_context!())

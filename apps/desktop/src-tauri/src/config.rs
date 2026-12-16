@@ -39,6 +39,44 @@ pub struct ModelRoutingConfig {
     pub decision_model: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceEngineConfig {
+    pub stt_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stt_base_url: Option<String>,
+    pub stt_model: String,
+    pub stt_language: String,
+    pub tts_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tts_base_url: Option<String>,
+    pub tts_model: String,
+    pub tts_voice: String,
+    pub tts_speed: f64,
+    pub vad_silence_ms: u32,
+    pub vad_energy_threshold: f64,
+    pub enable_barge_in: bool,
+}
+
+impl Default for VoiceEngineConfig {
+    fn default() -> Self {
+        Self {
+            stt_mode: "system_browser".into(),
+            stt_base_url: Some("https://api.openai.com/v1".into()),
+            stt_model: "whisper-1".into(),
+            stt_language: "zh-CN".into(),
+            tts_mode: "system_speech".into(),
+            tts_base_url: Some("https://api.openai.com/v1".into()),
+            tts_model: "tts-1".into(),
+            tts_voice: "alloy".into(),
+            tts_speed: 1.05,
+            vad_silence_ms: 900,
+            vad_energy_threshold: 0.035,
+            enable_barge_in: true,
+        }
+    }
+}
+
 /// Non-secret local preferences persisted under user config directory.
 /// API keys are strictly forbidden here and stored exclusively via `security::secret_store`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +89,8 @@ pub struct MingorConfig {
     pub orb_size_px: u32,
     pub cost_policy: TokenBudgetPolicy,
     pub model_routing: ModelRoutingConfig,
+    #[serde(default)]
+    pub voice_engine: VoiceEngineConfig,
     pub privacy_blacklist_apps: Vec<String>,
 }
 
@@ -85,6 +125,7 @@ impl Default for MingorConfig {
                 decision_plane_mode: "auto_fallback".into(),
                 decision_model: "gemini-decision-2".into(),
             },
+            voice_engine: VoiceEngineConfig::default(),
             privacy_blacklist_apps: vec![
                 "1Password".into(),
                 "Bitwarden".into(),
