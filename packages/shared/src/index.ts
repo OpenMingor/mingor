@@ -12,6 +12,7 @@ import { McpServerConfigSchema } from "./tools.js";
 export * from "./providers.js";
 export * from "./voice.js";
 export * from "./tools.js";
+export * from "./browserAndSkills.js";
 
 export const OrbStateSchema = z.enum([
   "idle",

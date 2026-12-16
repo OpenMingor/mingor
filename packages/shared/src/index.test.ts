@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   DisplayNormalizedCoordSchema,
   MingorConfigSchema,
+  MingorSkillSchema,
   NormalizedRectSchema,
   PROVIDER_PRESETS,
+  PipUserInputSchema,
   SentenceChunker,
   SidecarMessageSchema,
   createDefaultConfig,
@@ -82,5 +84,29 @@ describe("@mingor/shared schemas", () => {
     const md = chunker.push("**已完成** `[点击查看](https://example.com)` 全部任务！");
     expect(md[0]).not.toContain("**");
     expect(chunker.flush()).toBeNull();
+  });
+
+  it("validates Browser PiP normalized inputs and deterministic Skill schemas", () => {
+    const click = PipUserInputSchema.parse({
+      kind: "click",
+      nx: 0.5,
+      ny: 0.25,
+    });
+    expect(click.kind).toBe("click");
+
+    expect(() =>
+      PipUserInputSchema.parse({ kind: "click", nx: 1.5, ny: 0.2 }),
+    ).toThrow();
+
+    const skill = MingorSkillSchema.parse({
+      id: "daily-news",
+      name: "每日科技头条汇总",
+      triggerPhrases: ["查今天科技新闻", "每日头条"],
+      description: "在虚拟小窗打开科技新闻站并抓取头条",
+      steps: [{ kind: "browser_navigate", url: "https://news.ycombinator.com" }],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    expect(skill.replayCount).toBe(0);
   });
 });
