@@ -5,6 +5,7 @@ pub mod sidecar;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -40,6 +41,7 @@ pub struct AppRuntimeState {
     pub sidecar: Arc<SidecarManager>,
     pub config: RwLock<MingorConfig>,
     pub http: reqwest::Client,
+    pub pip_stream_active: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -458,6 +460,264 @@ async fn get_audit_timeline(
         .map_err(|e| format!("Invalid audit payload: {e}"))
 }
 
+fn ensure_pip_stream_pump(app: AppHandle, base_url: String, token: String, flag: Arc<AtomicBool>) {
+    if flag.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let client = reqwest::Client::new();
+        let req_res = client
+            .get(format!("{base_url}/v1/pip/stream"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await;
+
+        if let Ok(response) = req_res {
+            let mut stream = response.bytes_stream();
+            let mut buffer = String::new();
+            while let Some(Ok(bytes)) = stream.next().await {
+                buffer.push_str(&String::from_utf8_lossy(&bytes));
+                while let Some(pos) = buffer.find('\n') {
+                    let line = buffer[..pos].trim_end_matches('\r').to_string();
+                    buffer.drain(..=pos);
+                    if let Some(payload) = line.strip_prefix("data:") {
+                        if let Ok(json_val) =
+                            serde_json::from_str::<serde_json::Value>(payload.trim())
+                        {
+                            let _ = app.emit("mingor://pip-frame", json_val);
+                        }
+                    }
+                }
+            }
+        }
+        flag.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+async fn pip_start(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+    initial_url: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    ensure_pip_stream_pump(
+        app.clone(),
+        endpoint.base_url(),
+        state.sidecar.session_token().to_string(),
+        state.pip_stream_active.clone(),
+    );
+
+    let res = state
+        .http
+        .post(format!("{}/v1/pip/start", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({ "initialUrl": initial_url }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed starting Browser PiP: {e}"))?;
+
+    let payload = res
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid PiP start response: {e}"))?;
+
+    if let Some(win) = app.get_webview_window("pip-stage") {
+        let _ = win.show();
+    }
+    Ok(payload)
+}
+
+#[tauri::command]
+async fn pip_navigate(
+    state: State<'_, AppRuntimeState>,
+    url: String,
+) -> Result<serde_json::Value, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .post(format!("{}/v1/pip/navigate", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({ "url": url }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed navigating Browser PiP: {e}"))?;
+    res.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid PiP navigate payload: {e}"))
+}
+
+#[tauri::command]
+async fn pip_set_takeover(
+    state: State<'_, AppRuntimeState>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .post(format!("{}/v1/pip/takeover", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({ "enabled": enabled }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed toggling PiP takeover: {e}"))?;
+    res.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid PiP takeover payload: {e}"))
+}
+
+#[tauri::command]
+async fn pip_send_input(
+    state: State<'_, AppRuntimeState>,
+    input: serde_json::Value,
+) -> Result<bool, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .post(format!("{}/v1/pip/input", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&input)
+        .send()
+        .await
+        .map_err(|e| format!("Failed dispatching PiP input: {e}"))?;
+    Ok(res.status().is_success())
+}
+
+#[tauri::command]
+async fn pip_snapshot(state: State<'_, AppRuntimeState>) -> Result<serde_json::Value, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .get(format!("{}/v1/pip/snapshot", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Failed capturing PiP DOM snapshot: {e}"))?;
+    res.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid PiP snapshot payload: {e}"))
+}
+
+#[tauri::command]
+async fn pip_stop(app: AppHandle, state: State<'_, AppRuntimeState>) -> Result<bool, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .post(format!("{}/v1/pip/stop", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Failed stopping Browser PiP: {e}"))?;
+    if let Some(win) = app.get_webview_window("pip-stage") {
+        let _ = win.hide();
+    }
+    Ok(res.status().is_success())
+}
+
+#[tauri::command]
+async fn list_skills(state: State<'_, AppRuntimeState>) -> Result<serde_json::Value, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .get(format!("{}/v1/skills", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Failed listing skills: {e}"))?;
+    res.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid skills payload: {e}"))
+}
+
+#[tauri::command]
+async fn save_skill(
+    state: State<'_, AppRuntimeState>,
+    skill: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .post(format!("{}/v1/skills", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&skill)
+        .send()
+        .await
+        .map_err(|e| format!("Failed saving skill: {e}"))?;
+    res.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid save skill payload: {e}"))
+}
+
+#[tauri::command]
+async fn delete_skill(state: State<'_, AppRuntimeState>, id: String) -> Result<bool, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .delete(format!("{}/v1/skills", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({ "id": id }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed deleting skill: {e}"))?;
+    Ok(res.status().is_success())
+}
+
+#[tauri::command]
+async fn replay_skill(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    ensure_pip_stream_pump(
+        app.clone(),
+        endpoint.base_url(),
+        state.sidecar.session_token().to_string(),
+        state.pip_stream_active.clone(),
+    );
+    let res = state
+        .http
+        .post(format!("{}/v1/skills/replay", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({ "id": id }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed replaying skill: {e}"))?;
+    res.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid skill replay response: {e}"))
+}
+
 #[tauri::command]
 async fn clear_audit_timeline(state: State<'_, AppRuntimeState>) -> Result<bool, String> {
     let endpoint = state.sidecar.get_or_spawn().await?;
@@ -583,6 +843,7 @@ pub fn run() {
         session_token,
         config: RwLock::new(initial_cfg),
         http: reqwest::Client::new(),
+        pip_stream_active: Arc::new(AtomicBool::new(false)),
     };
 
     let cmd_bar_shortcut: Option<Shortcut> = "CommandOrControl+Shift+Space".parse().ok();
@@ -615,7 +876,7 @@ pub fn run() {
             // Keep secondary windows reusable by hiding instead of destroying on close
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let label = window.label();
-                if label == "settings" || label == "command-bar" {
+                if label == "settings" || label == "command-bar" || label == "pip-stage" {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -688,6 +949,16 @@ pub fn run() {
             execute_guarded_tool,
             get_audit_timeline,
             clear_audit_timeline,
+            pip_start,
+            pip_navigate,
+            pip_set_takeover,
+            pip_send_input,
+            pip_snapshot,
+            pip_stop,
+            list_skills,
+            save_skill,
+            delete_skill,
+            replay_skill,
             submit_user_turn,
         ])
         .run(tauri::generate_context!())

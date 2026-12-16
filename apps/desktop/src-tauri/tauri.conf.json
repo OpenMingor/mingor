@@ -43,6 +43,23 @@
         "skipTaskbar": true
       },
       {
+        "label": "pip-stage",
+        "title": "Mingor Virtual Stage",
+        "url": "index.html?window=pip-stage",
+        "width": 520,
+        "height": 390,
+        "resizable": true,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "shadow": true,
+        "center": false,
+        "x": 460,
+        "y": 420,
+        "visible": false,
+        "skipTaskbar": true
+      },
+      {
         "label": "settings",
         "title": "Mingor Settings",
         "url": "index.html?window=settings",
