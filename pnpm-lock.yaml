@@ -76,9 +76,16 @@ importers:
 
   packages/drivers:
     dependencies:
+      '@mingor/security-guard':
+        specifier: workspace:*
+        version: link:../security-guard
       '@mingor/shared':
         specifier: workspace:*
         version: link:../shared
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.3
+        version: 22.20.8
 
   packages/extensions-api: {}
 

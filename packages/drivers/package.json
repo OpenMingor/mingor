@@ -12,6 +12,10 @@
     "build": "tsc --noEmit"
   },
   "dependencies": {
+    "@mingor/security-guard": "workspace:*",
     "@mingor/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3"
   }
 }
