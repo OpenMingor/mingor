@@ -128,6 +128,18 @@ export interface UiMessages {
   };
   security: {
     title: string;
+    permissionsTitle: string;
+    allGranted: string;
+    missingCount: (n: number) => string;
+    granted: string;
+    notGranted: string;
+    osDefaultReady: string;
+    openSettings: string;
+    recheck: string;
+    micPurpose: string;
+    screenPurpose: string;
+    accessPurpose: string;
+    grantTip: string;
     blacklistTitle: string;
     blacklistPlaceholder: string;
     add: string;
@@ -220,7 +232,7 @@ const ZH_CN: UiMessages = {
     execution: "操控与小窗",
     companion: "语音与灵体",
     mcpSkills: "MCP 与技能",
-    security: "安全与审计",
+    security: "安全与隐私",
     onboardingBtn: "初始化引导",
   },
   overview: {
@@ -334,7 +346,19 @@ const ZH_CN: UiMessages = {
     remove: "删除",
   },
   security: {
-    title: "安全与审计",
+    title: "安全与隐私",
+    permissionsTitle: "系统权限",
+    allGranted: "全部就绪",
+    missingCount: (n) => `待授权 ${n} 项`,
+    granted: "已授权",
+    notGranted: "未授权",
+    osDefaultReady: "系统默认就绪",
+    openSettings: "去设置 ↗",
+    recheck: "重新检测",
+    micPurpose: "实时语音输入",
+    screenPurpose: "窗口标题与看屏",
+    accessPurpose: "本机软件操控",
+    grantTip: "在系统设置中勾选权限后，切回此窗口将自动刷新状态。",
     blacklistTitle: "隐私黑名单",
     blacklistPlaceholder: "应用名 (如 WeChat / 1Password)",
     add: "添加",
@@ -428,7 +452,7 @@ const EN_US: UiMessages = {
     execution: "Execution & PiP",
     companion: "Voice & Companion",
     mcpSkills: "MCP & Skills",
-    security: "Security & Audit",
+    security: "Security & Privacy",
     onboardingBtn: "Setup Wizard",
   },
   overview: {
@@ -542,7 +566,19 @@ const EN_US: UiMessages = {
     remove: "Delete",
   },
   security: {
-    title: "Security & Audit",
+    title: "Security & Privacy",
+    permissionsTitle: "System Permissions",
+    allGranted: "All Ready",
+    missingCount: (n) => `${n} Required`,
+    granted: "Granted",
+    notGranted: "Not Granted",
+    osDefaultReady: "OS Ready",
+    openSettings: "Open Settings ↗",
+    recheck: "Recheck",
+    micPurpose: "Live voice input",
+    screenPurpose: "Window titles & screen view",
+    accessPurpose: "Native app control",
+    grantTip: "Status refreshes automatically when you return from System Settings.",
     blacklistTitle: "Privacy Blacklist",
     blacklistPlaceholder: "App name (e.g. 1Password)",
     add: "Add",
@@ -636,7 +672,7 @@ const JA_JP: UiMessages = {
     execution: "操作と仮想ウィンドウ",
     companion: "音声とコンパニオン",
     mcpSkills: "MCP とスキル",
-    security: "セキュリティと監査",
+    security: "セキュリティとプライバシー",
     onboardingBtn: "初期設定",
   },
   overview: {
@@ -750,7 +786,19 @@ const JA_JP: UiMessages = {
     remove: "削除",
   },
   security: {
-    title: "セキュリティと監査",
+    title: "セキュリティとプライバシー",
+    permissionsTitle: "システム権限",
+    allGranted: "すべて許可済み",
+    missingCount: (n) => `未許可 ${n} 件`,
+    granted: "許可済み",
+    notGranted: "未許可",
+    osDefaultReady: "OS 標準で有効",
+    openSettings: "設定を開く ↗",
+    recheck: "再確認",
+    micPurpose: "リアルタイム音声入力",
+    screenPurpose: "ウィンドウ取得と画面確認",
+    accessPurpose: "ネイティブアプリ操作",
+    grantTip: "システム設定で許可後、この画面に戻ると自動で更新されます。",
     blacklistTitle: "プライバシー保護対象",
     blacklistPlaceholder: "アプリ名 (例: 1Password)",
     add: "追加",

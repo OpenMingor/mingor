@@ -20,7 +20,8 @@ use super::traits::{
     AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
     DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
     InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
-    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, UiTreeNode, UiTreeSnapshot,
+    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SystemPermissionCheck, UiTreeNode,
+    UiTreeSnapshot,
 };
 
 #[cfg(target_os = "macos")]
@@ -114,6 +115,7 @@ mod native_cg {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         pub fn CGPreflightScreenCaptureAccess() -> bool;
+        pub fn CGRequestScreenCaptureAccess() -> bool;
         pub fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
         pub fn CGMainDisplayID() -> u32;
         pub fn CGDisplayBounds(display: u32) -> CGRect;
@@ -160,6 +162,44 @@ mod native_cg {
             -> bool;
         pub fn AXUIElementGetTypeID() -> usize;
         pub fn AXValueGetTypeID() -> usize;
+    }
+
+    #[link(name = "AVFoundation", kind = "framework")]
+    extern "C" {}
+
+    #[link(name = "objc", kind = "dylib")]
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> *const c_void;
+        fn sel_registerName(name: *const c_char) -> *const c_void;
+        fn objc_msgSend();
+    }
+
+    pub fn has_microphone_permission() -> bool {
+        // Query AVFoundation `[AVCaptureDevice authorizationStatusForMediaType:@"soun"]`
+        // (3 == AVAuthorizationStatusAuthorized). CFString is toll-free bridged to NSString.
+        let Some(media_type) = cf_str("soun") else {
+            return false;
+        };
+        unsafe {
+            let cls = objc_getClass(c"AVCaptureDevice".as_ptr());
+            if cls.is_null() {
+                return true;
+            }
+            let sel = sel_registerName(c"authorizationStatusForMediaType:".as_ptr());
+            if sel.is_null() {
+                return true;
+            }
+            let send: unsafe extern "C" fn(*const c_void, *const c_void, *const c_void) -> isize =
+                std::mem::transmute(objc_msgSend as *const ());
+            let status = send(cls, sel, media_type.as_ptr());
+            status == 3
+        }
+    }
+
+    pub fn request_screen_capture_registration() {
+        unsafe {
+            let _ = CGRequestScreenCaptureAccess();
+        }
     }
 
     pub struct OwnedCf(*const c_void);
@@ -792,9 +832,66 @@ impl PrivacyMonitor for MacOsPlatform {
 impl PermissionManager for MacOsPlatform {
     fn check_permissions(&self) -> PermissionStatus {
         PermissionStatus {
-            microphone: true,
+            microphone: native_cg::has_microphone_permission(),
             screen_recording: native_cg::has_screen_recording_permission(),
             accessibility: native_cg::has_accessibility_permission(),
+        }
+    }
+
+    fn detailed_permissions(&self) -> Vec<SystemPermissionCheck> {
+        let p = self.check_permissions();
+        vec![
+            SystemPermissionCheck {
+                id: "microphone".into(),
+                granted: p.microphone,
+                requires_os_grant: true,
+                can_open_settings: true,
+            },
+            SystemPermissionCheck {
+                id: "screen_recording".into(),
+                granted: p.screen_recording,
+                requires_os_grant: true,
+                can_open_settings: true,
+            },
+            SystemPermissionCheck {
+                id: "accessibility".into(),
+                granted: p.accessibility,
+                requires_os_grant: true,
+                can_open_settings: true,
+            },
+        ]
+    }
+
+    fn open_permission_settings(&self, permission_id: &str) -> PlatformResult<()> {
+        let uri = match permission_id {
+            "microphone" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            }
+            "screen_recording" => {
+                if !native_cg::has_screen_recording_permission() {
+                    native_cg::request_screen_capture_registration();
+                }
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            "accessibility" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            other => {
+                return Err(PlatformError::Internal(format!(
+                    "unknown macOS permission id: {other}"
+                )));
+            }
+        };
+        let status = Command::new("/usr/bin/open")
+            .arg(uri)
+            .status()
+            .map_err(|e| PlatformError::Internal(format!("failed opening System Settings: {e}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(PlatformError::Internal(format!(
+                "System Settings did not accept URI: {uri}"
+            )))
         }
     }
 }
@@ -1263,8 +1360,11 @@ mod tests {
     #[test]
     fn macos_can_query_permissions_cursor_and_visible_windows() {
         let platform = MacOsPlatform::new();
-        let perms = platform.check_permissions();
-        assert!(perms.microphone);
+        let detailed = platform.detailed_permissions();
+        assert_eq!(detailed.len(), 3);
+        assert!(detailed
+            .iter()
+            .all(|p| p.requires_os_grant && p.can_open_settings));
 
         let (cx, cy) = platform
             .get_cursor_position()

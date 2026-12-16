@@ -21,7 +21,7 @@ use config::{
 use host_bridge::{spawn_host_bridge, HostBridgeContext, TakeoverGuard};
 use platform::traits::{
     DesktopContextSnapshot, DesktopPlatform, DesktopWindowInfo, ExternalWindowRef,
-    PermissionStatus, PlatformError,
+    PermissionStatus, PlatformError, SystemPermissionCheck,
 };
 use security::kill_switch::KillSwitch;
 use security::session_token::generate_session_token;
@@ -361,6 +361,22 @@ fn get_runtime_bootstrap(state: State<'_, AppRuntimeState>) -> RuntimeBootstrapI
         kill_switch_locked: state.kill_switch.is_locked(),
         sidecar_token_ready: state.session_token.len() == 64,
     }
+}
+
+#[tauri::command]
+fn get_system_permissions(state: State<'_, AppRuntimeState>) -> Vec<SystemPermissionCheck> {
+    state.platform.detailed_permissions()
+}
+
+#[tauri::command]
+fn open_permission_settings(
+    state: State<'_, AppRuntimeState>,
+    permission_id: String,
+) -> Result<(), String> {
+    state
+        .platform
+        .open_permission_settings(permission_id.trim())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1569,6 +1585,8 @@ pub fn run() {
         .manage(runtime)
         .invoke_handler(tauri::generate_handler![
             get_runtime_bootstrap,
+            get_system_permissions,
+            open_permission_settings,
             load_config,
             save_config,
             sync_orb_window_layout,

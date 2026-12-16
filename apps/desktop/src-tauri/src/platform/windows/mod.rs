@@ -16,7 +16,8 @@ use super::traits::{
     AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
     DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
     InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
-    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, UiTreeSnapshot,
+    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SystemPermissionCheck,
+    UiTreeSnapshot,
 };
 
 #[cfg(target_os = "windows")]
@@ -345,13 +346,77 @@ impl PrivacyMonitor for WindowsPlatform {
 }
 
 #[cfg(target_os = "windows")]
+fn check_windows_mic_permission() -> bool {
+    // Query Windows 10/11 user microphone privacy consent store (no extra crates required).
+    let output = Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+            "/v",
+            "Value",
+        ])
+        .output();
+    if let Ok(out) = output {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            if text.contains("deny") {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(target_os = "windows")]
 impl PermissionManager for WindowsPlatform {
     fn check_permissions(&self) -> PermissionStatus {
         PermissionStatus {
-            microphone: true,
+            microphone: check_windows_mic_permission(),
             screen_recording: true,
             accessibility: true,
         }
+    }
+
+    fn detailed_permissions(&self) -> Vec<SystemPermissionCheck> {
+        let mic_ok = check_windows_mic_permission();
+        vec![
+            SystemPermissionCheck {
+                id: "microphone".into(),
+                granted: mic_ok,
+                requires_os_grant: true,
+                can_open_settings: true,
+            },
+            SystemPermissionCheck {
+                id: "screen_recording".into(),
+                granted: true,
+                requires_os_grant: false,
+                can_open_settings: false,
+            },
+            SystemPermissionCheck {
+                id: "accessibility".into(),
+                granted: true,
+                requires_os_grant: false,
+                can_open_settings: false,
+            },
+        ]
+    }
+
+    fn open_permission_settings(&self, permission_id: &str) -> PlatformResult<()> {
+        if permission_id == "microphone" {
+            let status = Command::new("cmd")
+                .args(["/C", "start", "", "ms-settings:privacy-microphone"])
+                .status()
+                .map_err(|e| {
+                    PlatformError::Internal(format!("failed opening Windows Privacy Settings: {e}"))
+                })?;
+            if status.success() {
+                return Ok(());
+            }
+            return Err(PlatformError::Internal(
+                "failed launching ms-settings:privacy-microphone".into(),
+            ));
+        }
+        Ok(())
     }
 }
 

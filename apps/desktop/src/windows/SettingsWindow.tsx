@@ -43,10 +43,12 @@ import {
   fetchProviderModels,
   getAuditTimeline,
   getRuntimeBootstrap,
+  getSystemPermissions,
   listConfiguredProviders,
   listSkills,
   loadAppConfig,
   openDesktopWindow,
+  openPermissionSettings,
   replaySkill,
   saveAppConfig,
   saveProviderSecret,
@@ -54,6 +56,7 @@ import {
   type ConnectionTestResponse,
   type ModelListResponse,
   type RuntimeBootstrapInfo,
+  type SystemPermissionCheck,
 } from "../bridge";
 
 type SettingsTab =
@@ -95,6 +98,9 @@ export function SettingsWindow(): React.ReactElement {
   const [tab, setTab] = useState<SettingsTab>("models");
   const [config, setConfig] = useState<MingorConfig>(() => createDefaultConfig());
   const [bootstrap, setBootstrap] = useState<RuntimeBootstrapInfo | null>(null);
+  const [systemPermissions, setSystemPermissions] = useState<
+    SystemPermissionCheck[]
+  >([]);
   const [configuredKeys, setConfiguredKeys] = useState<string[]>([]);
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [voiceSttKeyDraft, setVoiceSttKeyDraft] = useState("");
@@ -131,6 +137,15 @@ export function SettingsWindow(): React.ReactElement {
     setSkills(savedSkills);
   };
 
+  const refreshPermissions = async () => {
+    const [boot, perms] = await Promise.all([
+      getRuntimeBootstrap().catch(() => null),
+      getSystemPermissions().catch(() => []),
+    ]);
+    if (boot) setBootstrap(boot);
+    if (perms.length > 0) setSystemPermissions(perms);
+  };
+
   useEffect(() => {
     void loadAppConfig()
       .then((loaded) => {
@@ -141,11 +156,22 @@ export function SettingsWindow(): React.ReactElement {
       })
       .catch(() => {});
     void listConfiguredProviders().then(setConfiguredKeys).catch(() => {});
-    void getRuntimeBootstrap().then(setBootstrap).catch(() => {});
+    void refreshPermissions();
     void refreshAuditAndSkills().catch(() => {});
+
+    const onWindowFocus = () => {
+      void refreshPermissions();
+    };
+    window.addEventListener("focus", onWindowFocus);
+    return () => {
+      window.removeEventListener("focus", onWindowFocus);
+    };
   }, []);
 
   useEffect(() => {
+    if (tab === "overview" || tab === "security") {
+      void refreshPermissions();
+    }
     if (tab === "models" || tab === "mcp_skills" || tab === "security") {
       void refreshAuditAndSkills().catch(() => {});
     }
@@ -322,6 +348,34 @@ export function SettingsWindow(): React.ReactElement {
     );
   };
 
+  const missingPermissionsCount = systemPermissions.filter(
+    (p) => p.requiresOsGrant && !p.granted,
+  ).length;
+
+  const getPermissionMeta = (id: string): { title: string; purpose: string } => {
+    if (id === "microphone") {
+      return { title: msg.overview.micPerm, purpose: msg.security.micPurpose };
+    }
+    if (id === "screen_recording") {
+      return {
+        title: msg.overview.screenPerm,
+        purpose: msg.security.screenPurpose,
+      };
+    }
+    return {
+      title: msg.overview.accessPerm,
+      purpose: msg.security.accessPurpose,
+    };
+  };
+
+  const handleOpenPermissionSettings = async (permissionId: string) => {
+    try {
+      await openPermissionSettings(permissionId);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const langOptions: Array<[AppLanguage, string]> = [
     ["auto", msg.overview.langAuto],
     ["zh-CN", "简体中文"],
@@ -350,6 +404,9 @@ export function SettingsWindow(): React.ReactElement {
             >
               {item.icon}
               <span>{item.label}</span>
+              {item.id === "security" && missingPermissionsCount > 0 && (
+                <span className="nav-alert-dot" aria-hidden="true" />
+              )}
             </button>
           ))}
         </nav>
@@ -450,48 +507,42 @@ export function SettingsWindow(): React.ReactElement {
                     ))}
                   </div>
                 </div>
-                <div className="control-row">
-                  <span className="control-title">{msg.overview.micPerm}</span>
-                  <span
-                    className={
-                      bootstrap?.permissions.microphone
-                        ? "inline-ok mono"
-                        : "hint-text mono"
-                    }
-                  >
-                    {bootstrap?.permissions.microphone
-                      ? msg.overview.ready
-                      : msg.overview.onDemand}
-                  </span>
-                </div>
-                <div className="control-row">
-                  <span className="control-title">{msg.overview.screenPerm}</span>
-                  <span
-                    className={
-                      bootstrap?.permissions.screenRecording
-                        ? "inline-ok mono"
-                        : "hint-text mono"
-                    }
-                  >
-                    {bootstrap?.permissions.screenRecording
-                      ? msg.overview.granted
-                      : msg.overview.optional}
-                  </span>
-                </div>
-                <div className="control-row">
-                  <span className="control-title">{msg.overview.accessPerm}</span>
-                  <span
-                    className={
-                      bootstrap?.permissions.accessibility
-                        ? "inline-ok mono"
-                        : "hint-text mono"
-                    }
-                  >
-                    {bootstrap?.permissions.accessibility
-                      ? msg.overview.granted
-                      : msg.overview.optional}
-                  </span>
-                </div>
+                {systemPermissions.map((perm) => {
+                  const meta = getPermissionMeta(perm.id);
+                  return (
+                    <div key={perm.id} className="control-row">
+                      <span className="control-title">{meta.title}</span>
+                      <div className="perm-action-group">
+                        {!perm.requiresOsGrant ? (
+                          <span className="perm-pill ok">
+                            {msg.security.osDefaultReady}
+                          </span>
+                        ) : perm.granted ? (
+                          <span className="perm-pill ok">
+                            {msg.security.granted}
+                          </span>
+                        ) : (
+                          <>
+                            <span className="perm-pill warn">
+                              {msg.security.notGranted}
+                            </span>
+                            {perm.canOpenSettings && (
+                              <button
+                                type="button"
+                                className="mini-btn"
+                                onClick={() =>
+                                  void handleOpenPermissionSettings(perm.id)
+                                }
+                              >
+                                {msg.security.openSettings}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </section>
@@ -1592,15 +1643,87 @@ export function SettingsWindow(): React.ReactElement {
           </section>
         )}
 
-        {/* 6. SECURITY & AUDIT */}
+        {/* 6. SECURITY & PRIVACY */}
         {tab === "security" && (
           <section className="panel">
             <div className="panel-header">
               <h2>{msg.security.title}</h2>
               <span className="status-pill-badge">
-                <span className="status-dot" />
-                Zero-Trust
+                <span
+                  className={`status-dot ${missingPermissionsCount > 0 ? "amber" : ""}`}
+                />
+                {missingPermissionsCount > 0
+                  ? msg.security.missingCount(missingPermissionsCount)
+                  : msg.security.allGranted}
               </span>
+            </div>
+
+            <div className="obs-card">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
+                <span className="control-title">
+                  {msg.security.permissionsTitle}
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => void refreshPermissions()}
+                >
+                  {msg.security.recheck}
+                </button>
+              </div>
+
+              <div className="control-list">
+                {systemPermissions.map((perm) => {
+                  const meta = getPermissionMeta(perm.id);
+                  return (
+                    <div key={perm.id} className="control-row">
+                      <div className="control-label-col">
+                        <span className="control-title">{meta.title}</span>
+                        <span className="control-sub">{meta.purpose}</span>
+                      </div>
+                      <div className="perm-action-group">
+                        {!perm.requiresOsGrant ? (
+                          <span className="perm-pill ok">
+                            {msg.security.osDefaultReady}
+                          </span>
+                        ) : perm.granted ? (
+                          <span className="perm-pill ok">
+                            {msg.security.granted}
+                          </span>
+                        ) : (
+                          <>
+                            <span className="perm-pill warn">
+                              {msg.security.notGranted}
+                            </span>
+                            {perm.canOpenSettings && (
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={() =>
+                                  void handleOpenPermissionSettings(perm.id)
+                                }
+                              >
+                                {msg.security.openSettings}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {missingPermissionsCount > 0 && (
+                <div className="hint-text">{msg.security.grantTip}</div>
+              )}
             </div>
 
             <div className="obs-card">

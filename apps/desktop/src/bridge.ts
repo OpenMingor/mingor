@@ -57,6 +57,13 @@ export interface NativeRecordingResult {
   sampleCount: number;
 }
 
+export interface SystemPermissionCheck {
+  id: "microphone" | "screen_recording" | "accessibility" | string;
+  granted: boolean;
+  requiresOsGrant: boolean;
+  canOpenSettings: boolean;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -117,6 +124,39 @@ export async function toggleCommandBar(): Promise<boolean> {
 export async function triggerEmergencyStop(): Promise<boolean> {
   if (!isTauriRuntime()) return true;
   return invoke<boolean>("trigger_emergency_stop");
+}
+
+export async function getSystemPermissions(): Promise<SystemPermissionCheck[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        id: "microphone",
+        granted: true,
+        requiresOsGrant: true,
+        canOpenSettings: true,
+      },
+      {
+        id: "screen_recording",
+        granted: false,
+        requiresOsGrant: true,
+        canOpenSettings: true,
+      },
+      {
+        id: "accessibility",
+        granted: false,
+        requiresOsGrant: true,
+        canOpenSettings: true,
+      },
+    ];
+  }
+  return invoke<SystemPermissionCheck[]>("get_system_permissions");
+}
+
+export async function openPermissionSettings(
+  permissionId: string,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("open_permission_settings", { permissionId });
 }
 
 export async function saveProviderSecret(

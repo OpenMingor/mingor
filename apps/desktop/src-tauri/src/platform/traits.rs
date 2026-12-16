@@ -110,6 +110,15 @@ pub struct PermissionStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SystemPermissionCheck {
+    pub id: String,
+    pub granted: bool,
+    pub requires_os_grant: bool,
+    pub can_open_settings: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UiTreeNode {
     pub id: String,
     pub role: String,
@@ -154,6 +163,34 @@ pub trait PrivacyMonitor: Send + Sync {
 
 pub trait PermissionManager: Send + Sync {
     fn check_permissions(&self) -> PermissionStatus;
+
+    fn detailed_permissions(&self) -> Vec<SystemPermissionCheck> {
+        let p = self.check_permissions();
+        vec![
+            SystemPermissionCheck {
+                id: "microphone".into(),
+                granted: p.microphone,
+                requires_os_grant: true,
+                can_open_settings: false,
+            },
+            SystemPermissionCheck {
+                id: "screen_recording".into(),
+                granted: p.screen_recording,
+                requires_os_grant: true,
+                can_open_settings: false,
+            },
+            SystemPermissionCheck {
+                id: "accessibility".into(),
+                granted: p.accessibility,
+                requires_os_grant: true,
+                can_open_settings: false,
+            },
+        ]
+    }
+
+    fn open_permission_settings(&self, _permission_id: &str) -> PlatformResult<()> {
+        Ok(())
+    }
 }
 
 pub trait AccessibilityProvider: Send + Sync {
