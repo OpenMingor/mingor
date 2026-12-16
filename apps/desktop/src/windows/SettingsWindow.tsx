@@ -137,13 +137,23 @@ export function SettingsWindow(): React.ReactElement {
     setSkills(savedSkills);
   };
 
-  const refreshPermissions = async () => {
+  const refreshPermissions = async (announce = false) => {
     const [boot, perms] = await Promise.all([
       getRuntimeBootstrap().catch(() => null),
       getSystemPermissions().catch(() => []),
     ]);
     if (boot) setBootstrap(boot);
-    if (perms.length > 0) setSystemPermissions(perms);
+    if (perms.length > 0) {
+      setSystemPermissions(perms);
+      if (announce) {
+        const missing = perms.filter((p) => p.requiresOsGrant && !p.granted).length;
+        setStatusBanner(
+          missing === 0
+            ? msg.security.allGranted
+            : msg.security.missingCount(missing),
+        );
+      }
+    }
   };
 
   useEffect(() => {
@@ -1673,7 +1683,7 @@ export function SettingsWindow(): React.ReactElement {
                 <button
                   type="button"
                   className="btn-secondary"
-                  onClick={() => void refreshPermissions()}
+                  onClick={() => void refreshPermissions(true)}
                 >
                   {msg.security.recheck}
                 </button>

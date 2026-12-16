@@ -108,6 +108,15 @@ mod native_cg {
         pub fn CFGetTypeID(cf: *const c_void) -> usize;
         pub fn CFStringGetTypeID() -> usize;
         pub fn CFArrayGetTypeID() -> usize;
+        pub fn CFDictionaryCreate(
+            allocator: *const c_void,
+            keys: *const *const c_void,
+            values: *const *const c_void,
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> *const c_void;
+        pub static kCFBooleanTrue: *const c_void;
         pub fn CFRetain(cf: *const c_void) -> *const c_void;
         pub fn CFRelease(cf: *const c_void);
     }
@@ -152,6 +161,7 @@ mod native_cg {
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         pub fn AXIsProcessTrusted() -> bool;
+        pub fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
         pub fn AXUIElementCreateApplication(pid: i32) -> *const c_void;
         pub fn AXUIElementCopyAttributeValue(
             element: *const c_void,
@@ -199,6 +209,26 @@ mod native_cg {
     pub fn request_screen_capture_registration() {
         unsafe {
             let _ = CGRequestScreenCaptureAccess();
+        }
+    }
+
+    pub fn request_accessibility_prompt() {
+        let Some(key) = cf_str("AXTrustedCheckOptionPrompt") else {
+            return;
+        };
+        unsafe {
+            let keys = [key.as_ptr()];
+            let values = [kCFBooleanTrue];
+            if let Some(opts) = OwnedCf::from_raw(CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                std::ptr::null(),
+                std::ptr::null(),
+            )) {
+                let _ = AXIsProcessTrustedWithOptions(opts.as_ptr());
+            }
         }
     }
 
@@ -831,9 +861,15 @@ impl PrivacyMonitor for MacOsPlatform {
 #[cfg(target_os = "macos")]
 impl PermissionManager for MacOsPlatform {
     fn check_permissions(&self) -> PermissionStatus {
+        // CGPreflightScreenCaptureAccess can stay cached within the current process
+        // even after granting; also probe live WindowServer titles as a fresh fallback.
+        let screen_ok = native_cg::has_screen_recording_permission()
+            || query_visible_cg_windows(6)
+                .iter()
+                .any(|w| !w.window_title.is_empty());
         PermissionStatus {
             microphone: native_cg::has_microphone_permission(),
-            screen_recording: native_cg::has_screen_recording_permission(),
+            screen_recording: screen_ok,
             accessibility: native_cg::has_accessibility_permission(),
         }
     }
@@ -874,6 +910,9 @@ impl PermissionManager for MacOsPlatform {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
             }
             "accessibility" => {
+                if !native_cg::has_accessibility_permission() {
+                    native_cg::request_accessibility_prompt();
+                }
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
             }
             other => {
