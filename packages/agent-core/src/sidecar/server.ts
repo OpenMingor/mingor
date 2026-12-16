@@ -28,7 +28,11 @@ import {
 } from "@mingor/shared";
 import { buildDesktopAwareSystemPrompt } from "../desktopContext.js";
 import { UnifiedLlmClient } from "../llm/client.js";
-import { AutonomousAgentLoop } from "../loop/autonomousLoop.js";
+import {
+  AutonomousAgentLoop,
+  type HostDesktopActionInvoker,
+  type HostDesktopActionResult,
+} from "../loop/autonomousLoop.js";
 import { SkillCacheEngine } from "../skills/skillCache.js";
 import { VoiceApiClient } from "../voice/client.js";
 import { SteerableTaskQueue, verifySidecarToken } from "../steeringAndAuth.js";
@@ -43,6 +47,7 @@ const ChatRequestBodySchema = z.object({
   config: MingorConfigSchema,
   apiKey: OptionalApiKeySchema,
   desktopContext: DesktopContextSnapshotSchema.optional(),
+  hostBridgeUrl: z.string().nullish(),
   history: z
     .array(
       z.object({
@@ -52,6 +57,31 @@ const ChatRequestBodySchema = z.object({
     )
     .default([]),
 });
+
+function createLoopbackHostInvoker(
+  hostBridgeUrl: string | null | undefined,
+  sessionToken: string,
+): HostDesktopActionInvoker | undefined {
+  const url = hostBridgeUrl?.trim();
+  if (!url || !url.startsWith("http://127.0.0.1:")) {
+    return undefined;
+  }
+  return async (action, params): Promise<HostDesktopActionResult> => {
+    const res = await fetch(`${url}/internal/desktop/action`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({ action, ...params }),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => res.statusText);
+      return { ok: false, output: `Host bridge error (${res.status}): ${txt}` };
+    }
+    return (await res.json()) as HostDesktopActionResult;
+  };
+}
 
 const TestConnectionBodySchema = z.object({
   profile: ModelProfileSchema,
@@ -633,7 +663,11 @@ export async function startAuthenticatedSidecar(options: {
         return;
       }
 
-      const { turn, config, apiKey, desktopContext } = body;
+      const { turn, config, apiKey, desktopContext, hostBridgeUrl } = body;
+      const hostDesktopInvoker = createLoopbackHostInvoker(
+        hostBridgeUrl,
+        options.sessionToken,
+      );
       const routeDecision = router.route(turn, config.executionMode);
       const profile = config.modelRouting.simpleMode
         ? config.modelRouting.defaultProfile
@@ -666,6 +700,7 @@ export async function startAuthenticatedSidecar(options: {
           apiKey,
           history: body.history,
           desktopContext,
+          hostDesktopInvoker,
           signal: controller.signal,
           emit: (evt) => writeSseEvent(res, evt),
         });
@@ -697,7 +732,12 @@ export async function startAuthenticatedSidecar(options: {
         return;
       }
 
-      const { turn, config, apiKey, history, desktopContext } = body;
+      const { turn, config, apiKey, history, desktopContext, hostBridgeUrl } =
+        body;
+      const hostDesktopInvoker = createLoopbackHostInvoker(
+        hostBridgeUrl,
+        options.sessionToken,
+      );
 
       // Tier 0 deterministic local shortcut interception (0 LLM tokens, < 20ms)
       if (config.costPolicy.enableLocalTier0Rules && turn.attachments.length === 0) {
@@ -786,6 +826,7 @@ export async function startAuthenticatedSidecar(options: {
             apiKey,
             history,
             desktopContext,
+            hostDesktopInvoker,
             signal: controller.signal,
             emit: (evt) => writeSseEvent(res, evt),
           });

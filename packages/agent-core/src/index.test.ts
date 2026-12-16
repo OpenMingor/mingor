@@ -821,4 +821,146 @@ describe("@mingor/agent-core", () => {
     expect(seenSystems[0]).toContain("GitHub - OpenMingor");
     expect(seenSystems[1]).toContain("screen_capture_attached: false");
   });
+
+  it("auto-escalates native desktop GUI intent via loopback host bridge with yellow approval gate", async () => {
+    const token = "d".repeat(64);
+    const bridgeCalls: Array<{ action: string; nx?: number; ny?: number }> = [];
+
+    const mockBridge = await startMockServer(async (req, res) => {
+      if (req.headers["authorization"] !== `Bearer ${token}`) {
+        res.writeHead(401).end(JSON.stringify({ ok: false, output: "unauth" }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const c of req) {
+        chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      }
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+        action: string;
+        nx?: number;
+        ny?: number;
+      };
+      bridgeCalls.push(payload);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (payload.action === "inspect_ui") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            output: 'Target App: Notes (Nodes: 1)\n[1] AXButton "New Note" (0.250, 0.120)',
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          ok: true,
+          output: `Clicked (${payload.nx}, ${payload.ny})`,
+        }),
+      );
+    });
+
+    let llmStep = 0;
+    const mockLlm = await startMockServer((_req, res) => {
+      llmStep += 1;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (llmStep === 1) {
+        const plan = `<mingor_actions>${JSON.stringify([
+          { tool: "desktop.inspect_ui", params: { appName: "Notes" } },
+        ])}</mingor_actions>`;
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: plan } }] })}\n\n`);
+      } else if (llmStep === 2) {
+        const plan = `<mingor_actions>${JSON.stringify([
+          {
+            tool: "desktop.click",
+            params: { nx: 0.25, ny: 0.12, targetApp: "Notes" },
+          },
+        ])}</mingor_actions>`;
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: plan } }] })}\n\n`);
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: "已在备忘录中点击「新建」按钮。" } }],
+          })}\n\n`,
+        );
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const cfg = createDefaultConfig();
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+
+    const chatRes = await fetch(
+      `http://${sidecar.host}:${sidecar.port}/v1/chat/stream`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          turn: {
+            turnId: "turn-desktop-gui-1",
+            inputChannel: "text",
+            text: "帮我点一下备忘录里的新建按钮",
+            attachments: [],
+            timestamp: Date.now(),
+          },
+          config: cfg,
+          apiKey: "sk-gui-test",
+          hostBridgeUrl: mockBridge.url,
+        }),
+      },
+    );
+
+    expect(chatRes.status).toBe(200);
+    const reader = chatRes.body!.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    const events: Array<Record<string, unknown>> = [];
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl = buf.indexOf("\n");
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line.startsWith("data:")) {
+          const evt = JSON.parse(line.slice(5).trim()) as Record<string, unknown>;
+          events.push(evt);
+          if (evt["type"] === "approval_required") {
+            expect(evt["toolName"]).toBe("desktop.click");
+            await fetch(
+              `http://${sidecar.host}:${sidecar.port}/v1/approvals/resolve`,
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                  actionId: evt["actionId"],
+                  approved: true,
+                }),
+              },
+            );
+          }
+        }
+        nl = buf.indexOf("\n");
+      }
+    }
+
+    expect(bridgeCalls.map((c) => c.action)).toEqual(["inspect_ui", "click"]);
+    expect(bridgeCalls[1]?.nx).toBe(0.25);
+    expect(events.some((e) => e["type"] === "approval_required")).toBe(true);
+    const finalReply = events
+      .filter((e) => e["type"] === "delta")
+      .map((e) => String(e["text"]))
+      .join("");
+    expect(finalReply).toContain("已在备忘录中点击「新建」按钮。");
+  });
 });

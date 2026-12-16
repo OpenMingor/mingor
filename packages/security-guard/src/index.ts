@@ -69,6 +69,11 @@ const READ_ONLY_TOOLS = new Set([
   "clipboard.read",
   "app.focus",
   "app.open",
+  "desktop.inspect_ui",
+  "desktop.list_windows",
+  "desktop.focus_app",
+  "desktop.launch_app",
+  "desktop.scroll",
 ]);
 
 const MUTATING_TOOLS = new Set([
@@ -80,6 +85,9 @@ const MUTATING_TOOLS = new Set([
   "mail.send",
   "os.type_text",
   "os.click",
+  "desktop.click",
+  "desktop.type",
+  "desktop.hotkey",
 ]);
 
 function extractRawMechanicalParams(

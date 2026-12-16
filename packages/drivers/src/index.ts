@@ -18,7 +18,7 @@ const WEB_INTENT_PATTERN =
 const HOST_NATIVE_PATTERN =
   /(本地|桌面|文件夹|微信|excel|word|finder|资源管理器|终端|屏幕|这个报错|当前窗口|截图|打开应用)/i;
 const AUTONOMOUS_TOOL_INTENT_PATTERN =
-  /(列出.*(文件|目录|包)|有哪些(文件|目录|子目录)|读取.*文件|查看.*文件|写入.*文件|创建.*文件|删除.*文件|运行.*命令|执行.*命令|打开.*(网页|网站|http|www\.|\.com|\.org|\.io)|虚拟浏览器|用浏览器|访问.*(http|www\.|\.com|\.org)|\/Users\/|~\/|list_dir|read_file|write_file)/i;
+  /(列出.*(文件|目录|包)|有哪些(文件|目录|子目录)|读取.*文件|查看.*文件|写入.*文件|创建.*文件|删除.*文件|运行.*命令|执行.*命令|打开.*(网页|网站|http|www\.|\.com|\.org|\.io)|虚拟浏览器|用浏览器|访问.*(http|www\.|\.com|\.org)|\/Users\/|~\/|list_dir|read_file|write_file|点击|点一下|帮我点|输入.*(文字|内容|文本)|打字|按快捷键|按下|滚屏|向下滚|向上滚|切到.*并|切换.*窗口|控件|按钮有哪些|帮我操作|帮我在.*里|click|type text|press hotkey|scroll)/i;
 
 /**
  * Determines whether a user turn submitted through the default chat endpoint
