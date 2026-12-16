@@ -3,8 +3,10 @@ import {
   DisplayNormalizedCoordSchema,
   MingorConfigSchema,
   NormalizedRectSchema,
+  PROVIDER_PRESETS,
   SidecarMessageSchema,
   createDefaultConfig,
+  getProviderPreset,
 } from "./index.js";
 
 describe("@mingor/shared schemas", () => {
@@ -15,6 +17,16 @@ describe("@mingor/shared schemas", () => {
     expect(parsed.executionMode).toBe("auto");
     expect(parsed.outputMode).toBe("smart_follow");
     expect(parsed.costPolicy.keepRawVisualHistorySteps).toBeLessThanOrEqual(1);
+    expect(parsed.modelRouting.simpleMode).toBe(true);
+    expect(parsed.modelRouting.decisionPlaneMode).toBe("auto_fallback");
+  });
+
+  it("includes domestic, global, and key-free local Ollama provider presets", () => {
+    expect(PROVIDER_PRESETS.length).toBeGreaterThanOrEqual(10);
+    expect(getProviderPreset("ollama").requiresApiKey).toBe(false);
+    expect(getProviderPreset("deepseek").region).toBe("domestic");
+    expect(getProviderPreset("anthropic").protocol).toBe("anthropic");
+    expect(getProviderPreset("gemini").protocol).toBe("gemini");
   });
 
   it("rejects out-of-range multi-display normalized coordinates", () => {

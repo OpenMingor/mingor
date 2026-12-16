@@ -1,0 +1,241 @@
+import { z } from "zod";
+
+export const LlmProviderIdSchema = z.enum([
+  "deepseek",
+  "qwen",
+  "glm",
+  "kimi",
+  "siliconflow",
+  "ollama",
+  "openai",
+  "anthropic",
+  "gemini",
+  "openrouter",
+  "custom_openai",
+]);
+export type LlmProviderId = z.infer<typeof LlmProviderIdSchema>;
+
+export const LlmProtocolSchema = z.enum([
+  "openai_compatible",
+  "anthropic",
+  "gemini",
+]);
+export type LlmProtocol = z.infer<typeof LlmProtocolSchema>;
+
+export interface ProviderPreset {
+  id: LlmProviderId;
+  name: string;
+  region: "domestic" | "global" | "local";
+  protocol: LlmProtocol;
+  defaultBaseUrl: string;
+  defaultFastModel: string;
+  defaultActionModel: string;
+  requiresApiKey: boolean;
+  description: string;
+}
+
+export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    region: "domestic",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://api.deepseek.com/v1",
+    defaultFastModel: "deepseek-chat",
+    defaultActionModel: "deepseek-reasoner",
+    requiresApiKey: true,
+    description: "高性价比国内直连模型，适合日常对话与复杂规划",
+  },
+  {
+    id: "qwen",
+    name: "通义千问 (Qwen)",
+    region: "domestic",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    defaultFastModel: "qwen-turbo-latest",
+    defaultActionModel: "qwen-vl-max-latest",
+    requiresApiKey: true,
+    description: "阿里云百炼直连，原生支持强多模态屏幕理解",
+  },
+  {
+    id: "glm",
+    name: "智谱 GLM",
+    region: "domestic",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    defaultFastModel: "glm-4-flash",
+    defaultActionModel: "glm-4v-plus",
+    requiresApiKey: true,
+    description: "智谱清言官方直连，含高性价比极速 Flash 档位",
+  },
+  {
+    id: "kimi",
+    name: "Moonshot Kimi",
+    region: "domestic",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://api.moonshot.cn/v1",
+    defaultFastModel: "moonshot-v1-8k",
+    defaultActionModel: "moonshot-v1-32k",
+    requiresApiKey: true,
+    description: "月之暗面长上下文模型，国内直连稳定",
+  },
+  {
+    id: "siliconflow",
+    name: "硅基流动 (SiliconFlow)",
+    region: "domestic",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://api.siliconflow.cn/v1",
+    defaultFastModel: "Qwen/Qwen2.5-7B-Instruct",
+    defaultActionModel: "deepseek-ai/DeepSeek-V3",
+    requiresApiKey: true,
+    description: "聚合国内外主流开源模型的国内高速推理平台",
+  },
+  {
+    id: "ollama",
+    name: "本地 Ollama (免 Key)",
+    region: "local",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "http://127.0.0.1:11434/v1",
+    defaultFastModel: "qwen2.5:7b",
+    defaultActionModel: "qwen2.5vl:7b",
+    requiresApiKey: false,
+    description: "100% 本地隐私运行，零 API 费用与零网络延迟",
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    region: "global",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    defaultFastModel: "gpt-4o-mini",
+    defaultActionModel: "gpt-4o",
+    requiresApiKey: true,
+    description: "OpenAI 官方多模态与 Realtime 生态",
+  },
+  {
+    id: "anthropic",
+    name: "Anthropic Claude",
+    region: "global",
+    protocol: "anthropic",
+    defaultBaseUrl: "https://api.anthropic.com",
+    defaultFastModel: "claude-3-5-haiku-latest",
+    defaultActionModel: "claude-sonnet-4-20250514",
+    requiresApiKey: true,
+    description: "极强工具调用、代码理解与原生 Prompt Caching",
+  },
+  {
+    id: "gemini",
+    name: "Google Gemini",
+    region: "global",
+    protocol: "gemini",
+    defaultBaseUrl: "https://generativelanguage.googleapis.com",
+    defaultFastModel: "gemini-2.5-flash",
+    defaultActionModel: "gemini-2.5-pro",
+    requiresApiKey: true,
+    description: "原生多模态与 Decisions API 高速控制面生态",
+  },
+  {
+    id: "openrouter",
+    name: "OpenRouter",
+    region: "global",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    defaultFastModel: "google/gemini-2.5-flash",
+    defaultActionModel: "anthropic/claude-sonnet-4",
+    requiresApiKey: true,
+    description: "单 Key 自由切换全球数百款前沿模型",
+  },
+  {
+    id: "custom_openai",
+    name: "自定义 OpenAI 兼容网关",
+    region: "global",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    defaultFastModel: "gpt-4o-mini",
+    defaultActionModel: "gpt-4o",
+    requiresApiKey: true,
+    description: "适配任意自建 vLLM / LiteLLM / OneAPI 兼容端点",
+  },
+] as const;
+
+export function getProviderPreset(id: LlmProviderId): ProviderPreset {
+  const found = PROVIDER_PRESETS.find((p) => p.id === id);
+  if (!found) {
+    throw new Error(`Unknown LLM provider preset: ${id}`);
+  }
+  return found;
+}
+
+export const ModelProfileSchema = z.object({
+  providerId: LlmProviderIdSchema,
+  model: z.string().min(1),
+  baseUrl: z.string().url().optional(),
+});
+export type ModelProfile = z.infer<typeof ModelProfileSchema>;
+
+export const DecisionPlaneModeSchema = z.enum([
+  "auto_fallback",
+  "gemini_decisions",
+  "disabled",
+]);
+export type DecisionPlaneMode = z.infer<typeof DecisionPlaneModeSchema>;
+
+export const ModelRoutingConfigSchema = z.object({
+  simpleMode: z.boolean(),
+  defaultProfile: ModelProfileSchema,
+  fastBrainProfile: ModelProfileSchema.optional(),
+  actionBrainProfile: ModelProfileSchema.optional(),
+  visionEyeProfile: ModelProfileSchema.optional(),
+  decisionPlaneMode: DecisionPlaneModeSchema,
+  decisionModel: z.string().min(1).default("gemini-decision-2"),
+});
+export type ModelRoutingConfig = z.infer<typeof ModelRoutingConfigSchema>;
+
+export function createDefaultModelRoutingConfig(): ModelRoutingConfig {
+  return {
+    simpleMode: true,
+    defaultProfile: {
+      providerId: "deepseek",
+      model: "deepseek-chat",
+      baseUrl: "https://api.deepseek.com/v1",
+    },
+    decisionPlaneMode: "auto_fallback",
+    decisionModel: "gemini-decision-2",
+  };
+}
+
+export const ChatMessageRoleSchema = z.enum(["system", "user", "assistant"]);
+export type ChatMessageRole = z.infer<typeof ChatMessageRoleSchema>;
+
+export const ChatStreamEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("route"),
+    turnId: z.string().min(1),
+    target: z.enum(["direct_chat", "host_native", "virtual_browser"]),
+    reason: z.string(),
+    providerUsed: LlmProviderIdSchema,
+    modelUsed: z.string(),
+  }),
+  z.object({
+    type: z.literal("delta"),
+    turnId: z.string().min(1),
+    text: z.string(),
+  }),
+  z.object({
+    type: z.literal("usage"),
+    turnId: z.string().min(1),
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    cachedInputTokens: z.number().int().nonnegative().default(0),
+  }),
+  z.object({
+    type: z.literal("done"),
+    turnId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("error"),
+    turnId: z.string().min(1),
+    message: z.string(),
+  }),
+]);
+export type ChatStreamEvent = z.infer<typeof ChatStreamEventSchema>;

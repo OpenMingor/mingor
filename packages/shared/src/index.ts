@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  ModelRoutingConfigSchema,
+  createDefaultModelRoutingConfig,
+} from "./providers.js";
+
+export * from "./providers.js";
 
 export const OrbStateSchema = z.enum([
   "idle",
@@ -91,6 +97,7 @@ export const MingorConfigSchema = z.object({
   orbThemeId: z.string().min(1),
   orbSizePx: z.number().int().min(40).max(96),
   costPolicy: TokenBudgetPolicySchema,
+  modelRouting: ModelRoutingConfigSchema,
   privacyBlacklistApps: z.array(z.string().min(1)),
 });
 export type MingorConfig = z.infer<typeof MingorConfigSchema>;
@@ -143,6 +150,7 @@ export function createDefaultConfig(): MingorConfig {
     orbThemeId: "aurora-fluid",
     orbSizePx: 68,
     costPolicy: createBudgetPolicyForPreset("balanced"),
+    modelRouting: createDefaultModelRoutingConfig(),
     privacyBlacklistApps: [
       "1Password",
       "Bitwarden",
