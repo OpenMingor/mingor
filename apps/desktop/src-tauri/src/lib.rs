@@ -735,6 +735,91 @@ async fn clear_audit_timeline(state: State<'_, AppRuntimeState>) -> Result<bool,
 }
 
 #[tauri::command]
+async fn run_autonomous_agent(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+    turn: UserTurnPayload,
+) -> Result<(), String> {
+    let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
+    let provider_id = cfg.model_routing.default_profile.provider_id.clone();
+    let api_key = if provider_id == "ollama" {
+        None
+    } else {
+        security::secret_store::load_api_key(&provider_id)?
+    };
+
+    if provider_id != "ollama" && api_key.is_none() {
+        return submit_user_turn(app, state, turn, Vec::new()).await;
+    }
+
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let _ = app.emit("mingor://orb-state", "acting");
+
+    let response = state
+        .http
+        .post(format!("{}/v1/agent/run", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({
+            "turn": turn,
+            "config": cfg,
+            "apiKey": api_key,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed connecting to autonomous agent loop: {e}"))?;
+
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+
+    while let Some(chunk_res) = stream.next().await {
+        let bytes = chunk_res.map_err(|e| format!("Agent stream read failed: {e}"))?;
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buffer.find('\n') {
+            let line = buffer[..pos].trim_end_matches('\r').to_string();
+            buffer.drain(..=pos);
+            if let Some(payload) = line.strip_prefix("data:") {
+                if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(payload.trim()) {
+                    if json_val.get("type").and_then(|v| v.as_str()) == Some("approval_required") {
+                        let _ = app.emit("mingor://orb-state", "waiting_approval");
+                    }
+                    let _ = app.emit("mingor://chat-stream", json_val);
+                }
+            }
+        }
+    }
+
+    let _ = app.emit("mingor://orb-state", "idle");
+    Ok(())
+}
+
+#[tauri::command]
+async fn steer_autonomous_agent(
+    state: State<'_, AppRuntimeState>,
+    disposition: String,
+    turn: UserTurnPayload,
+) -> Result<bool, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .post(format!("{}/v1/agent/steer", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({
+            "disposition": disposition,
+            "turn": turn,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed sending steering signal: {e}"))?;
+    Ok(res.status().is_success())
+}
+
+#[tauri::command]
 async fn submit_user_turn(
     app: AppHandle,
     state: State<'_, AppRuntimeState>,
@@ -959,6 +1044,8 @@ pub fn run() {
             save_skill,
             delete_skill,
             replay_skill,
+            run_autonomous_agent,
+            steer_autonomous_agent,
             submit_user_turn,
         ])
         .run(tauri::generate_context!())

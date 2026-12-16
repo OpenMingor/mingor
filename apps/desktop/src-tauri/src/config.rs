@@ -102,6 +102,8 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MingorConfig {
+    #[serde(default)]
+    pub onboarding_completed: bool,
     pub output_mode: String,
     pub execution_mode: String,
     pub mic_trigger_mode: String,
@@ -119,6 +121,7 @@ pub struct MingorConfig {
 impl Default for MingorConfig {
     fn default() -> Self {
         Self {
+            onboarding_completed: false,
             output_mode: "smart_follow".into(),
             execution_mode: "auto".into(),
             mic_trigger_mode: "push_to_talk".into(),
