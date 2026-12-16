@@ -1,89 +1,169 @@
-# Mingor (OpenMingor)
+<div align="center">
 
-**Your Ambient Desktop AI Copilot — Cross-Platform (macOS & Windows), BYOK-First, Voice + Silent Multimodal, Hybrid Computer Control.**
+# Mingor
 
-> **Mingor（明哥）** 是一款面向普通用户开箱即用、支持自定义 LLM（BYOK & Local-first）、跨 macOS 与 Windows 的多模态桌面 AI Agent。本仓库为 **OpenMingor**（`https://github.com/OpenMingor`）官方开源核心仓库，采用 **Apache-2.0** 协议开源。
+**Your Ambient Desktop AI Companion — Frameless 3D Sprite, Real-Time Voice & Silent Office Mode, Hybrid Computer Control, BYOK & Local-First.**
 
----
+[![Cross-Platform CI](https://github.com/OpenMingor/mingor/actions/workflows/ci-cross-platform.yml/badge.svg)](https://github.com/OpenMingor/mingor/actions/workflows/ci-cross-platform.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-111319.svg)](#quick-start)
+[![Built with Tauri v2](https://img.shields.io/badge/Tauri-v2%20%2B%20Rust-24c8db.svg)](https://v2.tauri.app/)
+[![Zero Python Runtime](https://img.shields.io/badge/Python%20Runtime-Zero%20Dependency-34d399.svg)](#architecture)
 
-## 核心特性
+**English** · [简体中文](./README.zh-CN.md)
 
-* **流动极光球与可扩展主题引擎（Fluid Orb Shader）**：默认采用 GPU 加速的 WebGL2 流动极光球常驻桌面，音频频谱与 Agent 状态实时驱动形变，内置多引擎主题协议（`.mingortheme`）支持自由换肤与低功耗矢量回退。
-* **动静皆宜的双模输入输出**：
-  * **语音交互**：本地 Silero VAD 毫秒级打断（Barge-in），默认 `Push-to-Talk` 防办公误触，支持中途语音插话转向（Steerable Loop）。
-  * **静默快捷弹窗**：全局快捷键 50ms 唤起文字与图片/局部框选截图输入框。
-  * **三档输出模式**：`智能跟随` / `语音播报优先` / `纯浮窗静音气泡`，办公室开会全程无声可用。
-* **三种电脑操控模式自由切换（`ExecutionRouter`）**：
-  * `Host Native`：本机原生软件极速操控（MCP 直连 + macOS `AXUIElement` / Windows `UI Automation` + 视觉兜底）。
-  * `Virtual Stage`：画中画隔离浏览器（Browser PiP）后台干活不抢鼠标，支持一键**人工接管（Take Over）**扫码登录与交回续跑。
-  * `Auto`：由 Agent 自动智能分流。
-* **双平面架构与 7 层极致 Token 节流**：
-  * 引入 120ms / \$0 输出费用的 **`DecisionPlane` 决策控制面**（原生适配 Gemini Decision 2 等决策模型，普通 LLM Key 自动优雅降级）。
-  * 结合零空转语音、剪枝语义快照、上下文历史大图剥离（`ContextCompactor`）、Prompt Caching 分层与防死循环预算熔断，将常规任务 Token 成本压低 **85% ~ 95%**。
-* **商业级安全护栏**：
-  * 256-bit Session Token 本地 IPC 鉴权、系统原生钥匙串加密存储 Key；
-  * `<untrusted_data>` 间接提示词注入隔离 + 不可伪造原始机械参数审批弹窗；
-  * 仅在 `Acting` 期按需挂载双击 `ESC` 硬件急停（待机零键盘钩子，杀毒软件友好）。
+</div>
+
+<br />
+
+![Mingor — Mist Wisp 3D Companion States & Obsidian Nebula Workspace](./docs/assets/mingor-companion-states.jpg)
 
 ---
 
-## 仓库结构（Monorepo）
+## What is Mingor?
+
+**Mingor** (built by **[OpenMingor](https://github.com/OpenMingor)**) is an open-source, cross-platform desktop AI agent designed to live quietly on your macOS or Windows desktop.
+
+Instead of trapping AI inside another browser tab, Mingor floats as a lightweight **3D expressive companion** with zero Python runtime dependency. Talk to it naturally with real-time voice, summon a silent Raycast-style command bar in the office (`Cmd/Ctrl + Shift + Space`), attach screenshots, and let it operate either your native apps or an isolated Picture-in-Picture virtual browser—powered by **your own LLM API key or local Ollama**.
+
+---
+
+## Highlights
+
+### 1. Frameless 3D Expressive Companion (`< 1% CPU`)
+- **Zero boxy chrome**: Floats directly on your desktop. Hover to reveal a minimal 5-icon micro dock; click to talk, drag with spring inertia, double-click for quick commands, or right-click to switch forms, mute, or lock privacy.
+- **6 Distinct Live States**:
+  | State | Visual Expression |
+  | :--- | :--- |
+  | **Idle** | Gentle breathing hover, natural blinking, autonomous gaze drift |
+  | **Listening** | Curious head tilt + live 3-band acoustic ripples driven by native Rust audio |
+  | **Thinking** | Glowing 4-point star eyes (`✦ ✦`) + 3D intersecting orbital ring |
+  | **Acting** | Electric-cyan scanner visor + outer precision progress dial |
+  | **Approval** | Warm amber rim light + alert eyes paired with raw parameter approval card |
+  | **Privacy Locked / Sleep** | Dimmed matte state + peaceful closed eyes (`︶ ︶`) |
+- **5 Built-in Forms**: **Mist Wisp** *(default)*, **Obsidian Sprite**, **Celadon Spirit**, **Minimal Halo** *(silent corporate mode)*, and **Aurora Fluid** *(WebGL2)* — extensible via `@mingor/orb-engine`.
+
+### 2. Voice-First or Completely Silent — Your Call
+- **Native Rust Audio (`cpal`)**: Cross-platform CoreAudio (macOS) & WASAPI (Windows) capture with zero Python or browser permission hacks, millisecond barge-in interruption, and `Push-to-Talk` (`Alt + Space`) by default to prevent office misfires.
+- **Silent Multimodal Command Bar**: Press `Cmd/Ctrl + Shift + Space` to type instructions, paste/drop screenshots, and override routing per turn with `/host`, `/virtual`, or `/auto`.
+- **3 Output Modes**: `Smart Follow` *(voice in → voice out, text in → HUD out)*, `Voice First`, or `Silent HUD` *(100% quiet desktop bubble)*.
+
+### 3. Hybrid Computer Control (`ExecutionRouter`)
+Choose how Mingor interacts with your machine—and switch anytime:
+- **`Auto` *(Recommended)***: Intelligently routes web research to the isolated virtual browser and desktop tasks to native apps.
+- **`Host Native`**: Direct desktop automation via MCP tools, macOS Accessibility / Windows UI Automation, and vision fallback.
+- **`Virtual Stage (Browser PiP)`**: Runs a separate Picture-in-Picture browser (reusing your system Chrome/Edge without stealing your main mouse cursor), complete with one-click **Take Over** for QR login/captchas and **0-Token Skill Caching** for repeatable workflows.
+
+### 4. Bring Your Own Model (BYOK, Local & Full Custom)
+No vendor lock-in. Connect your preferred provider or run 100% locally:
+
+| Category | Supported Providers |
+| :--- | :--- |
+| **Global** | OpenAI, Anthropic Claude, Google Gemini, OpenRouter |
+| **China Direct** | DeepSeek, Qwen (DashScope), Zhipu GLM, Moonshot Kimi, SiliconFlow |
+| **Local (Keyless)** | Ollama (`http://127.0.0.1:11434/v1`) |
+| **Full Custom** | Selectable protocol (`OpenAI-compatible` / `Anthropic` / `Gemini`), custom `Base URL`, custom `Model ID`, optional API key |
+
+### 5. Obsidian Nebula Control Center & Token Cost Guard
+![Mingor — Obsidian Nebula Companion Studio & Hover Interactions](./docs/assets/mingor-obsidian-studio.jpg)
+
+- **Multi-Layer Token Optimization**: Tier-0 deterministic local rules (`< 20ms`, `0` tokens), optional **DecisionPlane** fast routing & firewall, pruned DOM snapshots (`≤ 255` interactive nodes), sliding single-frame visual history (`ContextCompactor`), Prompt Caching, and `LoopAndBudgetGuard` presets (`Eco` / `Balanced` / `Performance`).
+- **Live Companion Studio**: Preview all 4 primary forms and drag-test all 6 animated states right inside Settings.
+
+### 6. Security & Privacy by Design
+- **OS-Native Secret Storage**: API keys live exclusively in macOS Keychain / Windows Credential Manager—never written to plaintext config files or logs.
+- **256-bit Authenticated Local IPC**: The Agent Core sidecar binds strictly to `127.0.0.1` and verifies a one-time 256-bit session token injected over `stdin`.
+- **Prompt Injection Defense**: All external webpage, screen, file, and third-party MCP content is wrapped inside escaped `<untrusted_data>` boundaries.
+- **Unforgeable Approval Cards**: Mutating or high-risk actions pause execution and display the exact raw mechanical parameters (file paths, commands, domains) for explicit `Approve` / `Deny`.
+- **Antivirus-Friendly Kill Switch**: Zero idle global keyhooks; double-`ESC` hardware stop is armed strictly during active execution windows. Built-in privacy app blacklist pauses perception automatically when password managers or sensitive apps are focused.
+
+---
+
+## Architecture
+
+```text
+┌───────────────────────────────────────────────────────────────────────────┐
+│  Desktop Shell (Tauri v2 + Rust + React 19)                               │
+│  ├── Frameless 3D Companion Window (Canvas3D / WebGL2, <1% CPU)           │
+│  ├── Silent Command Bar · Virtual Browser PiP · Obsidian Settings         │
+│  ├── Platform Trait Layer (platform/{macos,windows}/)                     │
+│  ├── Native Audio Engine (cpal) · OS Keychain · On-Demand 2×ESC KillSwitch│
+└───────────────────────────────┬───────────────────────────────────────────┘
+                                │ 127.0.0.1 HTTP/SSE (256-bit stdin token)
+┌───────────────────────────────▼───────────────────────────────────────────┐
+│  Agent Core Sidecar (Node.js single-file esbuild bundle)                  │
+│  ├── DecisionPlane & Unified LLM Client (OpenAI / Anthropic / Gemini)     │
+│  ├── AutonomousAgentLoop · ContextCompactor · SkillCacheEngine            │
+│  ├── ActionSecurityGuard · ApprovalGate · AuditTimeline                   │
+│  └── ExecutionRouter ──► Tier-0 Rules │ MCP (stdio) │ Native │ Browser PiP│
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+### Workspace Layout
 
 ```text
 mingor/
 ├── apps/
-│   └── desktop/               # Tauri v2 (Rust 原生壳 + React 19 / WebGL2 多窗口 UI)
+│   └── desktop/             # Tauri v2 desktop app (Rust core + React 19 UI)
 ├── packages/
-│   ├── shared/                # 跨进程 Zod 协议 Schema、配置类型、多屏归一化坐标定义
-│   ├── orb-engine/            # 流动极光球主题渲染引擎 (WebGL2 Shader + Canvas2D 回退)
-│   ├── agent-core/            # Agent Core Sidecar (双平面路由、Token 节流、状态机)
-│   ├── security-guard/        # 三色动作策略中间件、防注入检查与审计时间轴
-│   ├── drivers/               # ExecutionRouter、MCP、Host Native、Browser PiP 驱动
-│   └── extensions-api/        # Open-Core 标准中立扩展接口（商业扩展物理隔离边界）
-└── docs/                      # 完整产品设计、技术架构、组织治理、AI Coding 指南与路线图
+│   ├── shared/              # Cross-process Zod schemas, provider presets, voice chunking
+│   ├── orb-engine/          # 3D expressive companion renderer & pluggable theme registry
+│   ├── agent-core/          # Authenticated sidecar, LLM adapters, DecisionPlane, agent loop
+│   ├── drivers/             # ExecutionRouter, Tier-0 engine, MCP client, Browser PiP driver
+│   ├── security-guard/      # Risk policy guard, <untrusted_data> wrapper, approval & audit
+│   └── extensions-api/      # Neutral extension points for third-party / enterprise modules
+└── docs/                    # Architecture, product specs, and roadmap
 ```
 
 ---
 
-## 正式设计文档
+## Quick Start
 
-* [文档中心总索引](./docs/README.md)
-* [产品设计文档（PRD）](./docs/PRODUCT_DESIGN.md)
-* [技术架构设计文档](./docs/TECHNICAL_ARCHITECTURE.md)
-* [OpenMingor 组织多仓与开源商业治理设计](./docs/ORG_AND_REPOS_DESIGN.md)
-* [AI Coding 工程实施指南](./docs/AI_CODING_GUIDE.md)
-* [分阶段研发路线图](./docs/ROADMAP.md)
+### Prerequisites
+- **Rust** `1.82+` (`rustc` & `cargo`)
+- **Node.js** `22+`
+- **pnpm** `9+` (workspace uses `pnpm 11`)
 
----
+### Run Locally
 
-## 快速开发启动
-
-### 前置依赖
-* **Rust** 1.82+（`rustc` / `cargo`）
-* **Node.js** 22+ & **pnpm** 9+
-
-### 安装依赖与检查
 ```bash
-# 安装全仓依赖
+# 1. Clone the repository
+git clone https://github.com/OpenMingor/mingor.git
+cd mingor
+
+# 2. Install workspace dependencies
 pnpm install
 
-# 运行全仓 TypeScript 严格类型检查与单元测试
-pnpm -r typecheck
-pnpm -r test
-
-# 运行 Rust 桌面壳编译检查与单元测试
-cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
-
-# 启动桌面端开发模式（流动极光球 + 交互调试面板）
+# 3. Launch the desktop app in development mode
+#    (automatically builds the agent-core sidecar bundle and Vite frontend)
 pnpm dev:desktop
 ```
 
+### Verify All Packages & Native Core
+
+```bash
+pnpm -r typecheck
+pnpm -r test
+pnpm --filter @mingor/desktop build
+cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+```
+
 ---
 
-## 开源协议与商标声明
+## Documentation
 
-* **源代码协议**：本项目源代码基于 **[Apache License 2.0](./LICENSE)** 开源（见 [NOTICE](./NOTICE)）。
-* **贡献者协议（CLA）**：向本仓库提交 PR 需遵守 [CONTRIBUTING.md](./CONTRIBUTING.md) 中的 CLA 贡献者条款。
-* **商标政策**：Apache-2.0 仅授权代码使用，**不授权 `Mingor`、`OpenMingor` 名称、官方 Logo 及官方品牌资产的商标权**，详见 [TRADEMARK.md](./TRADEMARK.md)。
-* **安全披露**：发现安全漏洞请参照 [SECURITY.md](./SECURITY.md) 私密上报。
+- [Documentation Index](./docs/README.md)
+- [Technical Architecture](./docs/TECHNICAL_ARCHITECTURE.md)
+- [Product Specification](./docs/PRODUCT_DESIGN.md)
+- [Roadmap](./docs/ROADMAP.md)
+- [Contributing Guide & CLA](./CONTRIBUTING.md)
+- [Security Policy](./SECURITY.md)
+
+---
+
+## License & Trademarks
+
+- **Code License**: Licensed under the **[Apache License 2.0](./LICENSE)** (see [NOTICE](./NOTICE)).
+- **Contributions**: Pull requests are subject to the Contributor License Agreement outlined in [CONTRIBUTING.md](./CONTRIBUTING.md).
+- **Trademarks**: Apache-2.0 grants rights to the source code only and does not grant rights to the **Mingor** or **OpenMingor** names, logos, or brand assets. See [TRADEMARK.md](./TRADEMARK.md) for details.
