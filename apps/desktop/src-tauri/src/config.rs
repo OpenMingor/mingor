@@ -93,8 +93,33 @@ pub struct McpServerConfig {
     pub url: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionBehaviorConfig {
+    #[serde(default = "default_true")]
+    pub eye_tracking: bool,
+    #[serde(default = "default_true")]
+    pub audio_resonance: bool,
+    #[serde(default = "default_idle_sleep_minutes")]
+    pub idle_sleep_minutes: u32,
+}
+
+impl Default for CompanionBehaviorConfig {
+    fn default() -> Self {
+        Self {
+            eye_tracking: true,
+            audio_resonance: true,
+            idle_sleep_minutes: 5,
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
+}
+
+fn default_idle_sleep_minutes() -> u32 {
+    5
 }
 
 /// Non-secret local preferences persisted under user config directory.
@@ -109,6 +134,8 @@ pub struct MingorConfig {
     pub mic_trigger_mode: String,
     pub orb_theme_id: String,
     pub orb_size_px: u32,
+    #[serde(default)]
+    pub companion_behavior: CompanionBehaviorConfig,
     pub cost_policy: TokenBudgetPolicy,
     pub model_routing: ModelRoutingConfig,
     #[serde(default)]
@@ -125,8 +152,9 @@ impl Default for MingorConfig {
             output_mode: "smart_follow".into(),
             execution_mode: "auto".into(),
             mic_trigger_mode: "push_to_talk".into(),
-            orb_theme_id: "aurora-fluid".into(),
-            orb_size_px: 68,
+            orb_theme_id: "mist-wisp".into(),
+            orb_size_px: 72,
+            companion_behavior: CompanionBehaviorConfig::default(),
             cost_policy: TokenBudgetPolicy {
                 preset: "balanced".into(),
                 max_steps_per_task: 15,
@@ -192,9 +220,17 @@ mod tests {
     fn config_round_trip_never_contains_secret_fields() {
         let dir = std::env::temp_dir().join("mingor_config_unit_test");
         let path = dir.join("config.json");
-        let mut cfg = MingorConfig::default();
-        cfg.orb_theme_id = "minimal-halo".into();
-        cfg.execution_mode = "virtual_stage".into();
+        let default_cfg = MingorConfig::default();
+        assert_eq!(default_cfg.orb_theme_id, "mist-wisp");
+        assert!(default_cfg.companion_behavior.eye_tracking);
+        assert!(default_cfg.companion_behavior.audio_resonance);
+        assert_eq!(default_cfg.companion_behavior.idle_sleep_minutes, 5);
+
+        let cfg = MingorConfig {
+            orb_theme_id: "obsidian-sprite".into(),
+            execution_mode: "virtual_stage".into(),
+            ..default_cfg
+        };
 
         save_config_to_path(&path, &cfg).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -202,8 +238,9 @@ mod tests {
         assert!(!raw.contains("secret"));
 
         let loaded = load_config_from_path(&path);
-        assert_eq!(loaded.orb_theme_id, "minimal-halo");
+        assert_eq!(loaded.orb_theme_id, "obsidian-sprite");
         assert_eq!(loaded.execution_mode, "virtual_stage");
+        assert!(loaded.companion_behavior.eye_tracking);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

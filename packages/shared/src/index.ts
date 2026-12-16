@@ -82,9 +82,22 @@ export const OrbSignalFrameSchema = z.object({
     z.number().min(-1).max(1),
     z.number().min(-1).max(1),
   ]),
+  dragOffset: z
+    .tuple([z.number().min(-1).max(1), z.number().min(-1).max(1)])
+    .optional(),
+  idleAsleep: z.boolean().optional(),
+  eyeTrackingEnabled: z.boolean().optional(),
+  audioResonanceEnabled: z.boolean().optional(),
   colorScheme: z.enum(["light", "dark"]),
 });
 export type OrbSignalFrame = z.infer<typeof OrbSignalFrameSchema>;
+
+export const CompanionBehaviorSchema = z.object({
+  eyeTracking: z.boolean().default(true),
+  audioResonance: z.boolean().default(true),
+  idleSleepMinutes: z.number().int().min(0).max(60).default(5),
+});
+export type CompanionBehavior = z.infer<typeof CompanionBehaviorSchema>;
 
 export const TokenBudgetPolicySchema = z.object({
   preset: CostPresetSchema,
@@ -105,6 +118,11 @@ export const MingorConfigSchema = z.object({
   micTriggerMode: MicTriggerModeSchema,
   orbThemeId: z.string().min(1),
   orbSizePx: z.number().int().min(40).max(96),
+  companionBehavior: CompanionBehaviorSchema.default({
+    eyeTracking: true,
+    audioResonance: true,
+    idleSleepMinutes: 5,
+  }),
   costPolicy: TokenBudgetPolicySchema,
   modelRouting: ModelRoutingConfigSchema,
   voiceEngine: VoiceEngineConfigSchema,
@@ -159,8 +177,13 @@ export function createDefaultConfig(): MingorConfig {
     outputMode: "smart_follow",
     executionMode: "auto",
     micTriggerMode: "push_to_talk",
-    orbThemeId: "aurora-fluid",
-    orbSizePx: 68,
+    orbThemeId: "mist-wisp",
+    orbSizePx: 72,
+    companionBehavior: {
+      eyeTracking: true,
+      audioResonance: true,
+      idleSleepMinutes: 5,
+    },
     costPolicy: createBudgetPolicyForPreset("balanced"),
     modelRouting: createDefaultModelRoutingConfig(),
     voiceEngine: createDefaultVoiceEngineConfig(),

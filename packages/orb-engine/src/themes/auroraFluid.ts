@@ -173,7 +173,9 @@ function lerp3(
 export class AuroraFluidTheme implements OrbThemePlugin {
   readonly id = "aurora-fluid";
   readonly name = "Aurora Fluid";
+  readonly chineseName = "流动极光球";
   readonly description = "WebGL2 domain-warped fluid aurora sphere with Fresnel glow";
+  readonly badge = "WebGL2";
   readonly rendererType = "webgl2" as const;
 
   private canvas: HTMLCanvasElement | null = null;

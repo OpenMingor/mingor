@@ -2,18 +2,20 @@ import type { OrbSignalFrame, OrbState } from "@mingor/shared";
 import type { OrbThemeConfig, OrbThemePlugin } from "../types.js";
 
 const HALO_COLORS: Record<OrbState, string> = {
-  idle: "#38bdf8",
-  listening: "#34d399",
+  idle: "#e2e8f0",
+  listening: "#2dd4bf",
   thinking: "#a78bfa",
   acting: "#22d3ee",
   waiting_approval: "#f59e0b",
-  privacy_locked: "#94a3b8",
+  privacy_locked: "#64748b",
 };
 
 export class MinimalHaloTheme implements OrbThemePlugin {
   readonly id = "minimal-halo";
   readonly name = "Minimal Halo";
-  readonly description = "Low-power minimalist vector breathing ring for silent office focus";
+  readonly chineseName = "极简商务光环";
+  readonly description = "Pure geometric luminous ring with zero eyes for ultra-quiet focus";
+  readonly badge = "Silent";
   readonly rendererType = "canvas2d" as const;
 
   private canvas: HTMLCanvasElement | null = null;
@@ -50,35 +52,58 @@ export class MinimalHaloTheme implements OrbThemePlugin {
 
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle dark frosted core
+    // Obsidian studio core with soft radial depth
+    const coreGrad = ctx.createRadialGradient(
+      cx - r * 0.25,
+      cy - r * 0.3,
+      r * 0.06,
+      cx,
+      cy,
+      r * 0.92,
+    );
+    coreGrad.addColorStop(0, "rgba(28, 32, 42, 0.92)");
+    coreGrad.addColorStop(1, "rgba(10, 12, 17, 0.96)");
     ctx.beginPath();
     ctx.arc(cx, cy, r * 0.88, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
+    ctx.fillStyle = coreGrad;
     ctx.fill();
 
-    // Glowing ring stroke
+    // Crisp outer luminous geometric ring
+    ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.strokeStyle = color;
-    ctx.lineWidth = Math.max(3, Math.min(w, h) * 0.032);
+    ctx.lineWidth = Math.max(2.5, Math.min(w, h) * 0.036);
     ctx.shadowColor = color;
     ctx.shadowBlur = Math.min(w, h) * 0.14;
+    ctx.stroke();
+    ctx.restore();
+
+    // Subtle hairline inner ring
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.78, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.lineWidth = Math.max(1, Math.min(w, h) * 0.008);
     ctx.stroke();
 
     // Progress arc when acting
     if (typeof signal.progress === "number") {
+      ctx.save();
       ctx.beginPath();
       ctx.arc(
         cx,
         cy,
-        r * 1.12,
+        r * 1.18,
         -Math.PI / 2,
         -Math.PI / 2 + Math.PI * 2 * signal.progress,
       );
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = Math.max(2, Math.min(w, h) * 0.015);
-      ctx.shadowBlur = 0;
+      ctx.strokeStyle = "#e0f2fe";
+      ctx.lineWidth = Math.max(2, Math.min(w, h) * 0.018);
+      ctx.lineCap = "round";
+      ctx.shadowColor = "#22d3ee";
+      ctx.shadowBlur = Math.min(w, h) * 0.08;
       ctx.stroke();
+      ctx.restore();
     }
   }
 

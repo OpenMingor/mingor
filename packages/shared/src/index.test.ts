@@ -19,6 +19,10 @@ describe("@mingor/shared schemas", () => {
     expect(parsed.micTriggerMode).toBe("push_to_talk");
     expect(parsed.executionMode).toBe("auto");
     expect(parsed.outputMode).toBe("smart_follow");
+    expect(parsed.orbThemeId).toBe("mist-wisp");
+    expect(parsed.companionBehavior.eyeTracking).toBe(true);
+    expect(parsed.companionBehavior.audioResonance).toBe(true);
+    expect(parsed.companionBehavior.idleSleepMinutes).toBe(5);
     expect(parsed.costPolicy.keepRawVisualHistorySteps).toBeLessThanOrEqual(1);
     expect(parsed.modelRouting.simpleMode).toBe(true);
     expect(parsed.modelRouting.decisionPlaneMode).toBe("auto_fallback");
