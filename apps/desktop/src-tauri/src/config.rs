@@ -77,6 +77,26 @@ impl Default for VoiceEngineConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    pub transport: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Non-secret local preferences persisted under user config directory.
 /// API keys are strictly forbidden here and stored exclusively via `security::secret_store`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +111,8 @@ pub struct MingorConfig {
     pub model_routing: ModelRoutingConfig,
     #[serde(default)]
     pub voice_engine: VoiceEngineConfig,
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerConfig>,
     pub privacy_blacklist_apps: Vec<String>,
 }
 
@@ -126,6 +148,7 @@ impl Default for MingorConfig {
                 decision_model: "gemini-decision-2".into(),
             },
             voice_engine: VoiceEngineConfig::default(),
+            mcp_servers: Vec::new(),
             privacy_blacklist_apps: vec![
                 "1Password".into(),
                 "Bitwarden".into(),

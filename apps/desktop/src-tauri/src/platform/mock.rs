@@ -1,9 +1,10 @@
 use std::sync::RwLock;
 
 use super::traits::{
-    AccessibilityProvider, DesktopPlatform, DisplayNormalizedCoord, ExternalWindowRef,
-    FocusTracker, ForegroundAppInfo, InputController, MouseButton, PermissionManager,
-    PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor, UiTreeSnapshot,
+    AccessibilityProvider, ApplicationLauncher, DesktopPlatform, DisplayNormalizedCoord,
+    ExternalWindowRef, FocusTracker, ForegroundAppInfo, InputController, MouseButton,
+    PermissionManager, PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor,
+    UiTreeSnapshot,
 };
 
 /// Headless cross-platform mock used in automated CI tests across macOS/Windows/Linux.
@@ -98,6 +99,15 @@ impl InputController for MockPlatform {
     }
 
     fn type_text(&self, _text: &str) -> PlatformResult<()> {
+        Ok(())
+    }
+}
+
+impl ApplicationLauncher for MockPlatform {
+    fn launch_app(&self, app_name: &str) -> PlatformResult<()> {
+        if app_name.trim().is_empty() {
+            return Err(PlatformError::Internal("empty app name".into()));
+        }
         Ok(())
     }
 }

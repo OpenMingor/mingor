@@ -137,12 +137,18 @@ pub trait InputController: Send + Sync {
     fn type_text(&self, text: &str) -> PlatformResult<()>;
 }
 
+pub trait ApplicationLauncher: Send + Sync {
+    /// Launches a local desktop application safely without invoking a shell interpreter.
+    fn launch_app(&self, app_name: &str) -> PlatformResult<()>;
+}
+
 pub trait DesktopPlatform:
     FocusTracker
     + PrivacyMonitor
     + PermissionManager
     + AccessibilityProvider
     + InputController
+    + ApplicationLauncher
     + Send
     + Sync
 {

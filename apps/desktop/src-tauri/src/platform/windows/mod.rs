@@ -1,11 +1,14 @@
 #[cfg(target_os = "windows")]
+use std::process::Command;
+#[cfg(target_os = "windows")]
 use std::sync::RwLock;
 
 #[cfg(target_os = "windows")]
 use super::traits::{
-    AccessibilityProvider, DesktopPlatform, DisplayNormalizedCoord, ExternalWindowRef,
-    FocusTracker, ForegroundAppInfo, InputController, MouseButton, PermissionManager,
-    PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor, UiTreeSnapshot,
+    AccessibilityProvider, ApplicationLauncher, DesktopPlatform, DisplayNormalizedCoord,
+    ExternalWindowRef, FocusTracker, ForegroundAppInfo, InputController, MouseButton,
+    PermissionManager, PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor,
+    UiTreeSnapshot,
 };
 
 #[cfg(target_os = "windows")]
@@ -111,6 +114,25 @@ impl InputController for WindowsPlatform {
 
     fn type_text(&self, _text: &str) -> PlatformResult<()> {
         Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl ApplicationLauncher for WindowsPlatform {
+    fn launch_app(&self, app_name: &str) -> PlatformResult<()> {
+        let trimmed = app_name.trim();
+        if trimmed.is_empty() || trimmed.len() > 64 || trimmed.contains([';', '&', '|', '`', '$']) {
+            return Err(PlatformError::Internal("invalid application name".into()));
+        }
+        let exe = match trimmed.to_lowercase().as_str() {
+            "calculator" => "calc.exe",
+            "notepad" => "notepad.exe",
+            "terminal" => "wt.exe",
+            _ => trimmed,
+        };
+        Command::new(exe).spawn().map(|_| ()).map_err(|e| {
+            PlatformError::Internal(format!("failed to launch Windows app {exe}: {e}"))
+        })
     }
 }
 

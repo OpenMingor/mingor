@@ -12,7 +12,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use config::{
     config_file_path, load_config_from_path, save_config_to_path, MingorConfig, ModelProfile,
 };
-use platform::traits::{DesktopPlatform, PermissionStatus};
+use platform::traits::{DesktopPlatform, ExternalWindowRef, PermissionStatus};
 use security::kill_switch::KillSwitch;
 use security::session_token::generate_session_token;
 use sidecar::SidecarManager;
@@ -348,6 +348,133 @@ async fn test_provider_connection(
 }
 
 #[tauri::command]
+fn launch_local_app(state: State<'_, AppRuntimeState>, app_name: String) -> Result<(), String> {
+    state
+        .platform
+        .launch_app(&app_name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn resolve_tool_approval(
+    state: State<'_, AppRuntimeState>,
+    action_id: String,
+    approved: bool,
+) -> Result<bool, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .post(format!("{}/v1/approvals/resolve", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({
+            "actionId": action_id,
+            "approved": approved,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Sidecar approval resolution error: {e}"))?;
+
+    let payload = res
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid approval response: {e}"))?;
+    Ok(payload
+        .get("resolved")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false))
+}
+
+#[tauri::command]
+async fn execute_guarded_tool(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+    turn_id: String,
+    tool_name: String,
+    params: serde_json::Value,
+) -> Result<(), String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let _ = app.emit("mingor://orb-state", "acting");
+
+    let response = state
+        .http
+        .post(format!("{}/v1/tools/execute", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .json(&serde_json::json!({
+            "turnId": turn_id,
+            "toolName": tool_name,
+            "params": params,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Sidecar tool execution error: {e}"))?;
+
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+
+    while let Some(chunk_res) = stream.next().await {
+        let bytes = chunk_res.map_err(|e| format!("Tool stream read failed: {e}"))?;
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buffer.find('\n') {
+            let line = buffer[..pos].trim_end_matches('\r').to_string();
+            buffer.drain(..=pos);
+            if let Some(payload) = line.strip_prefix("data:") {
+                if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(payload.trim()) {
+                    if json_val.get("type").and_then(|v| v.as_str()) == Some("approval_required") {
+                        let _ = app.emit("mingor://orb-state", "waiting_approval");
+                    }
+                    let _ = app.emit("mingor://chat-stream", json_val);
+                }
+            }
+        }
+    }
+
+    let _ = app.emit("mingor://orb-state", "idle");
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_audit_timeline(
+    state: State<'_, AppRuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .get(format!("{}/v1/audit", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Failed reading audit timeline: {e}"))?;
+    res.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid audit payload: {e}"))
+}
+
+#[tauri::command]
+async fn clear_audit_timeline(state: State<'_, AppRuntimeState>) -> Result<bool, String> {
+    let endpoint = state.sidecar.get_or_spawn().await?;
+    let res = state
+        .http
+        .delete(format!("{}/v1/audit", endpoint.base_url()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", state.sidecar.session_token()),
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Failed clearing audit timeline: {e}"))?;
+    Ok(res.status().is_success())
+}
+
+#[tauri::command]
 async fn submit_user_turn(
     app: AppHandle,
     state: State<'_, AppRuntimeState>,
@@ -365,8 +492,13 @@ async fn submit_user_turn(
 
     let _ = app.emit("mingor://orb-state", "thinking");
 
+    // Allow Tier 0 deterministic local commands to run even in 0-Key mode
+    let maybe_tier0 = cfg.cost_policy.enable_local_tier0_rules
+        && turn.attachments.is_empty()
+        && turn.text.trim().chars().count() <= 48;
+
     // 0-Key first-minute sandbox: never block users who haven't added an API key yet
-    if provider_id != "ollama" && api_key.is_none() {
+    if provider_id != "ollama" && api_key.is_none() && !maybe_tier0 {
         let guidance = format!(
             "【0-Key 体验沙盒】已收到指令「{}」（附带 {} 张图，当前执行模式: {}）。\n\n点击悬浮球下方「设置」填入任意国内外模型 API Key（DeepSeek / 通义千问 / 智谱 / Kimi / OpenAI / Claude / Gemini，或切换本地免费 Ollama），即可立刻激活真实流式对话！",
             if turn.text.is_empty() { "图片指令" } else { &turn.text },
@@ -497,6 +629,43 @@ pub fn run() {
             if let Some(vsc) = voice_shortcut {
                 let _ = app.global_shortcut().register(vsc);
             }
+
+            // Background privacy blacklist & FocusTracker monitor (1.5s interval)
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut was_locked = false;
+                let mut ticker = tokio::time::interval(std::time::Duration::from_millis(1500));
+                loop {
+                    ticker.tick().await;
+                    let state = app_handle.state::<AppRuntimeState>();
+                    if let Ok(fg) = state.platform.get_foreground_app() {
+                        if !fg.is_mingor_self && !fg.app_name.is_empty() {
+                            let _ = state.platform.record_external_target(ExternalWindowRef {
+                                app_id: fg.app_id.clone(),
+                                app_name: fg.app_name.clone(),
+                                window_title: fg.window_title.clone(),
+                                pid: 0,
+                            });
+                        }
+                    }
+                    let blacklist = state
+                        .config
+                        .read()
+                        .map(|c| c.privacy_blacklist_apps.clone())
+                        .unwrap_or_default();
+                    let is_locked = state
+                        .platform
+                        .is_privacy_locked(&blacklist)
+                        .unwrap_or(false);
+                    if is_locked != was_locked {
+                        was_locked = is_locked;
+                        let _ = app_handle.emit(
+                            "mingor://orb-state",
+                            if is_locked { "privacy_locked" } else { "idle" },
+                        );
+                    }
+                }
+            });
             Ok(())
         })
         .manage(runtime)
@@ -514,6 +683,11 @@ pub fn run() {
             test_provider_connection,
             transcribe_voice,
             synthesize_voice,
+            launch_local_app,
+            resolve_tool_approval,
+            execute_guarded_tool,
+            get_audit_timeline,
+            clear_audit_timeline,
             submit_user_turn,
         ])
         .run(tauri::generate_context!())
