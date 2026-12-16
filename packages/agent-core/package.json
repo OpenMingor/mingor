@@ -1,0 +1,21 @@
+{
+  "name": "@mingor/agent-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "node --experimental-strip-types src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mingor/drivers": "workspace:*",
+    "@mingor/extensions-api": "workspace:*",
+    "@mingor/security-guard": "workspace:*",
+    "@mingor/shared": "workspace:*"
+  }
+}

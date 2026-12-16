@@ -1,0 +1,235 @@
+import { z } from "zod";
+
+export const OrbStateSchema = z.enum([
+  "idle",
+  "listening",
+  "thinking",
+  "acting",
+  "waiting_approval",
+  "privacy_locked",
+]);
+export type OrbState = z.infer<typeof OrbStateSchema>;
+
+export const OutputModeSchema = z.enum([
+  "smart_follow",
+  "voice_first",
+  "silent_hud",
+]);
+export type OutputMode = z.infer<typeof OutputModeSchema>;
+
+export const ExecutionModeSchema = z.enum([
+  "host_native",
+  "virtual_stage",
+  "auto",
+]);
+export type ExecutionMode = z.infer<typeof ExecutionModeSchema>;
+
+export const MicTriggerModeSchema = z.enum([
+  "push_to_talk",
+  "toggle",
+  "continuous",
+]);
+export type MicTriggerMode = z.infer<typeof MicTriggerModeSchema>;
+
+export const CostPresetSchema = z.enum(["eco", "balanced", "performance"]);
+export type CostPreset = z.infer<typeof CostPresetSchema>;
+
+export const DisplayNormalizedCoordSchema = z.object({
+  displayId: z.string().min(1),
+  nx: z.number().min(0).max(1),
+  ny: z.number().min(0).max(1),
+});
+export type DisplayNormalizedCoord = z.infer<typeof DisplayNormalizedCoordSchema>;
+
+export const NormalizedRectSchema = z
+  .object({
+    displayId: z.string().min(1),
+    x: z.number().min(0).max(1),
+    y: z.number().min(0).max(1),
+    width: z.number().gt(0).max(1),
+    height: z.number().gt(0).max(1),
+  })
+  .refine((r) => r.x + r.width <= 1.0001 && r.y + r.height <= 1.0001, {
+    message: "NormalizedRect must stay within display bounds [0, 1]",
+  });
+export type NormalizedRect = z.infer<typeof NormalizedRectSchema>;
+
+export const OrbSignalFrameSchema = z.object({
+  timestamp: z.number().nonnegative(),
+  state: OrbStateSchema,
+  audioAmplitude: z.number().min(0).max(1),
+  bands: z.tuple([
+    z.number().min(0).max(1),
+    z.number().min(0).max(1),
+    z.number().min(0).max(1),
+  ]),
+  progress: z.number().min(0).max(1).optional(),
+  pointerOffset: z.tuple([
+    z.number().min(-1).max(1),
+    z.number().min(-1).max(1),
+  ]),
+  colorScheme: z.enum(["light", "dark"]),
+});
+export type OrbSignalFrame = z.infer<typeof OrbSignalFrameSchema>;
+
+export const TokenBudgetPolicySchema = z.object({
+  preset: CostPresetSchema,
+  maxStepsPerTask: z.number().int().min(1).max(100),
+  maxTokensPerTask: z.number().int().min(1000).max(1_000_000),
+  maxImageDimensionPx: z.number().int().min(512).max(2048),
+  keepRawVisualHistorySteps: z.number().int().min(0).max(1),
+  enablePromptCaching: z.boolean(),
+  enableLocalTier0Rules: z.boolean(),
+  maxLoopStagnationSteps: z.number().int().min(1).max(10),
+});
+export type TokenBudgetPolicy = z.infer<typeof TokenBudgetPolicySchema>;
+
+export const MingorConfigSchema = z.object({
+  outputMode: OutputModeSchema,
+  executionMode: ExecutionModeSchema,
+  micTriggerMode: MicTriggerModeSchema,
+  orbThemeId: z.string().min(1),
+  orbSizePx: z.number().int().min(40).max(96),
+  costPolicy: TokenBudgetPolicySchema,
+  privacyBlacklistApps: z.array(z.string().min(1)),
+});
+export type MingorConfig = z.infer<typeof MingorConfigSchema>;
+
+export function createBudgetPolicyForPreset(
+  preset: CostPreset,
+): TokenBudgetPolicy {
+  switch (preset) {
+    case "eco":
+      return {
+        preset,
+        maxStepsPerTask: 12,
+        maxTokensPerTask: 25_000,
+        maxImageDimensionPx: 1024,
+        keepRawVisualHistorySteps: 1,
+        enablePromptCaching: true,
+        enableLocalTier0Rules: true,
+        maxLoopStagnationSteps: 3,
+      };
+    case "balanced":
+      return {
+        preset,
+        maxStepsPerTask: 15,
+        maxTokensPerTask: 50_000,
+        maxImageDimensionPx: 1280,
+        keepRawVisualHistorySteps: 1,
+        enablePromptCaching: true,
+        enableLocalTier0Rules: true,
+        maxLoopStagnationSteps: 3,
+      };
+    case "performance":
+      return {
+        preset,
+        maxStepsPerTask: 25,
+        maxTokensPerTask: 120_000,
+        maxImageDimensionPx: 1600,
+        keepRawVisualHistorySteps: 1,
+        enablePromptCaching: true,
+        enableLocalTier0Rules: true,
+        maxLoopStagnationSteps: 4,
+      };
+  }
+}
+
+export function createDefaultConfig(): MingorConfig {
+  return {
+    outputMode: "smart_follow",
+    executionMode: "auto",
+    micTriggerMode: "push_to_talk",
+    orbThemeId: "aurora-fluid",
+    orbSizePx: 68,
+    costPolicy: createBudgetPolicyForPreset("balanced"),
+    privacyBlacklistApps: [
+      "1Password",
+      "Bitwarden",
+      "Keychain Access",
+      "KeePassXC",
+    ],
+  };
+}
+
+export const ImageAttachmentSchema = z.object({
+  id: z.string().min(1),
+  mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  base64Data: z.string().min(1),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  source: z.enum(["paste", "drop", "region_capture", "screen_frame"]),
+});
+export type ImageAttachment = z.infer<typeof ImageAttachmentSchema>;
+
+export const UserTurnInputSchema = z.object({
+  turnId: z.string().min(1),
+  inputChannel: z.enum(["voice", "text"]),
+  text: z.string(),
+  attachments: z.array(ImageAttachmentSchema).default([]),
+  overrideExecutionMode: ExecutionModeSchema.optional(),
+  timestamp: z.number().nonnegative(),
+});
+export type UserTurnInput = z.infer<typeof UserTurnInputSchema>;
+
+export const ActionRiskLevelSchema = z.enum([
+  "read_only",
+  "mutating",
+  "forbidden",
+]);
+export type ActionRiskLevel = z.infer<typeof ActionRiskLevelSchema>;
+
+export const ApprovalRequestSchema = z.object({
+  actionId: z.string().min(1),
+  riskLevel: ActionRiskLevelSchema,
+  toolName: z.string().min(1),
+  /** Unforgeable raw mechanical parameters rendered directly to the user */
+  rawMechanicalParams: z.record(z.string(), z.string()),
+  summary: z.string().min(1),
+  createdAt: z.number().nonnegative(),
+});
+export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
+
+export const SidecarAuthFrameSchema = z.object({
+  type: z.literal("auth"),
+  sessionToken: z.string().min(32),
+  clientId: z.string().min(1),
+});
+export type SidecarAuthFrame = z.infer<typeof SidecarAuthFrameSchema>;
+
+export const SidecarMessageSchema = z.discriminatedUnion("type", [
+  SidecarAuthFrameSchema,
+  z.object({
+    type: z.literal("auth_ok"),
+    protocolVersion: z.literal("1.0"),
+  }),
+  z.object({
+    type: z.literal("user_turn"),
+    payload: UserTurnInputSchema,
+  }),
+  z.object({
+    type: z.literal("orb_state"),
+    state: OrbStateSchema,
+    progress: z.number().min(0).max(1).optional(),
+  }),
+  z.object({
+    type: z.literal("hud_delta"),
+    turnId: z.string().min(1),
+    textDelta: z.string(),
+    done: z.boolean(),
+  }),
+  z.object({
+    type: z.literal("approval_required"),
+    request: ApprovalRequestSchema,
+  }),
+  z.object({
+    type: z.literal("approval_decision"),
+    actionId: z.string().min(1),
+    approved: z.boolean(),
+  }),
+  z.object({
+    type: z.literal("emergency_stop"),
+    reason: z.string().min(1),
+  }),
+]);
+export type SidecarMessage = z.infer<typeof SidecarMessageSchema>;

@@ -1,0 +1,50 @@
+import type { OrbSignalFrame } from "@mingor/shared";
+
+export interface OrbThemeConfig {
+  accentHue?: number;
+  reduceMotion?: boolean;
+}
+
+export interface OrbThemePlugin {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly rendererType: "webgl2" | "canvas2d" | "rive";
+  mount(container: HTMLElement, config?: OrbThemeConfig): void;
+  update(signal: OrbSignalFrame): void;
+  resize(width: number, height: number, dpr: number): void;
+  unmount(): void;
+}
+
+export class OrbThemeRegistry {
+  private readonly plugins = new Map<string, () => OrbThemePlugin>();
+
+  register(id: string, factory: () => OrbThemePlugin): void {
+    this.plugins.set(id, factory);
+  }
+
+  create(id: string): OrbThemePlugin {
+    const factory = this.plugins.get(id) ?? this.plugins.get("aurora-fluid");
+    if (!factory) {
+      throw new Error(`Orb theme plugin not found: ${id}`);
+    }
+    return factory();
+  }
+
+  list(): Array<{
+    id: string;
+    name: string;
+    description: string;
+    rendererType: OrbThemePlugin["rendererType"];
+  }> {
+    return Array.from(this.plugins.values()).map((factory) => {
+      const sample = factory();
+      return {
+        id: sample.id,
+        name: sample.name,
+        description: sample.description,
+        rendererType: sample.rendererType,
+      };
+    });
+  }
+}
