@@ -46,6 +46,7 @@ export function SettingsWindow(): React.ReactElement {
   const [config, setConfig] = useState<MingorConfig>(() => createDefaultConfig());
   const [configuredKeys, setConfiguredKeys] = useState<string[]>([]);
   const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [voiceSttKeyDraft, setVoiceSttKeyDraft] = useState("");
   const [statusBanner, setStatusBanner] = useState<string>("");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResponse | null>(
@@ -567,6 +568,129 @@ export function SettingsWindow(): React.ReactElement {
                     试听播报效果
                   </button>
                 </div>
+
+                {config.voiceEngine.sttMode === "openai_compatible" && (
+                  <div className="form-card" style={{ marginTop: 10 }}>
+                    <div className="field-row">
+                      <label>快速填充国内/国际极速 STT 预设（推荐硅基流动免费 SenseVoice 或 Groq Whisper）</label>
+                      <div className="option-row">
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          onClick={() =>
+                            void persistConfig(
+                              {
+                                ...config,
+                                voiceEngine: {
+                                  ...config.voiceEngine,
+                                  sttBaseUrl: "https://api.siliconflow.cn/v1",
+                                  sttModel: "FunAudioLLM/SenseVoiceSmall",
+                                },
+                              },
+                              "已填入硅基流动 SenseVoiceSmall 中文极速语音识别",
+                            )
+                          }
+                        >
+                          硅基流动 SenseVoice
+                        </button>
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          onClick={() =>
+                            void persistConfig(
+                              {
+                                ...config,
+                                voiceEngine: {
+                                  ...config.voiceEngine,
+                                  sttBaseUrl: "https://api.groq.com/openai/v1",
+                                  sttModel: "whisper-large-v3-turbo",
+                                },
+                              },
+                              "已填入 Groq Whisper v3 Turbo 极速识别",
+                            )
+                          }
+                        >
+                          Groq Whisper Turbo
+                        </button>
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          onClick={() =>
+                            void persistConfig(
+                              {
+                                ...config,
+                                voiceEngine: {
+                                  ...config.voiceEngine,
+                                  sttBaseUrl: "https://api.openai.com/v1",
+                                  sttModel: "whisper-1",
+                                },
+                              },
+                              "已填入 OpenAI Whisper",
+                            )
+                          }
+                        >
+                          OpenAI Whisper
+                        </button>
+                      </div>
+                    </div>
+                    <div className="key-input-row">
+                      <input
+                        value={config.voiceEngine.sttBaseUrl ?? ""}
+                        onChange={(e) =>
+                          void persistConfig({
+                            ...config,
+                            voiceEngine: {
+                              ...config.voiceEngine,
+                              sttBaseUrl: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="STT Base URL (如 https://api.siliconflow.cn/v1)"
+                      />
+                      <input
+                        value={config.voiceEngine.sttModel}
+                        onChange={(e) =>
+                          void persistConfig({
+                            ...config,
+                            voiceEngine: {
+                              ...config.voiceEngine,
+                              sttModel: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="STT Model ID"
+                      />
+                    </div>
+                    <div className="key-input-row" style={{ marginTop: 6 }}>
+                      <input
+                        type="password"
+                        value={voiceSttKeyDraft}
+                        onChange={(e) => setVoiceSttKeyDraft(e.target.value)}
+                        placeholder={
+                          configuredKeys.includes("voice_stt")
+                            ? "已配置专用 STT 钥匙串 Key（未配置时自动复用默认模型 Key）"
+                            : "可选：专用 STT API Key（留空则自动复用当前默认模型 Key）"
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="primary-btn"
+                        onClick={async () => {
+                          if (!voiceSttKeyDraft.trim()) return;
+                          await saveProviderSecret(
+                            "voice_stt",
+                            voiceSttKeyDraft.trim(),
+                          );
+                          setVoiceSttKeyDraft("");
+                          setConfiguredKeys(await listConfiguredProviders());
+                          setStatusBanner("已将专用 STT API Key 安全存入系统钥匙串");
+                        }}
+                      >
+                        存入 STT Key
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </section>

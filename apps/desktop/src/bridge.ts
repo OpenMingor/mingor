@@ -37,6 +37,19 @@ export interface VoiceHotkeyPayload {
   phase: "pressed" | "released";
 }
 
+export interface AudioSpectrumPayload {
+  amplitude: number;
+  bands: [number, number, number];
+  speechDetected: boolean;
+}
+
+export interface NativeRecordingResult {
+  wavBase64: string;
+  mimeType: string;
+  durationMs: number;
+  sampleCount: number;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -114,6 +127,32 @@ export async function testProviderConnection(
 export interface ChatHistoryItem {
   role: "user" | "assistant";
   content: string;
+}
+
+export async function startNativeMic(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("start_native_mic");
+}
+
+export async function stopNativeMic(): Promise<NativeRecordingResult> {
+  if (!isTauriRuntime()) {
+    return {
+      wavBase64: "",
+      mimeType: "audio/wav",
+      durationMs: 0,
+      sampleCount: 0,
+    };
+  }
+  return invoke<NativeRecordingResult>("stop_native_mic");
+}
+
+export async function listenAudioSpectrum(
+  cb: (payload: AudioSpectrumPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<AudioSpectrumPayload>("mingor://audio-spectrum", (e) =>
+    cb(e.payload),
+  );
 }
 
 export async function transcribeVoice(

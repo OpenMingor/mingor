@@ -104,6 +104,12 @@ export function OrbWindow(): React.ReactElement {
         onBargeIn: () => {
           tts.stop();
         },
+        onInfo: (message) => {
+          setOrbState("idle");
+          setHudMeta("原生语音采集就绪");
+          setHudText(message);
+          setShowHud(true);
+        },
         onError: (message) => {
           setOrbState("idle");
           setHudMeta("语音引擎提示");

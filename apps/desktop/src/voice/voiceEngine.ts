@@ -2,7 +2,14 @@ import {
   SentenceChunker,
   type VoiceEngineConfig,
 } from "@mingor/shared";
-import { synthesizeVoice, transcribeVoice } from "../bridge";
+import {
+  isTauriRuntime,
+  listenAudioSpectrum,
+  startNativeMic,
+  stopNativeMic,
+  synthesizeVoice,
+  transcribeVoice,
+} from "../bridge";
 
 export interface AudioSpectrumSample {
   amplitude: number;
@@ -176,12 +183,15 @@ export interface MicSessionCallbacks {
   onInterimTranscript?: (text: string) => void;
   onFinalTranscript: (text: string) => void;
   onBargeIn?: () => void;
+  onInfo?: (message: string) => void;
   onError?: (message: string) => void;
 }
 
 /**
- * Real-time Web Audio FFT analyzer + local RMS VAD + dual-mode STT recorder
- * (zero-config system speech recognition or OpenAI/Groq/SenseVoice compatible API).
+ * Dual-backend real-time microphone engine:
+ * - Inside Tauri desktop app: uses Rust native `cpal` (macOS CoreAudio / Windows WASAPI),
+ *   bypassing WKWebView `navigator.mediaDevices` restrictions completely.
+ * - Inside browser preview: gracefully falls back to Web Audio API + MediaRecorder.
  */
 export class RealtimeMicCapture {
   private audioCtx: AudioContext | null = null;
@@ -193,6 +203,14 @@ export class RealtimeMicCapture {
   private recorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
   private recognition: SpeechRecognitionLike | null = null;
+
+  private nativeMode = false;
+  private nativeSpectrum: AudioSpectrumSample = { amplitude: 0, bands: [0, 0, 0] };
+  private nativeSpeechDetected = false;
+  private unlistenSpectrum: (() => void) | null = null;
+  private activeVoiceConfig: VoiceEngineConfig | null = null;
+  private activeCallbacks: MicSessionCallbacks | null = null;
+
   private active = false;
   private voiceHoldMs = 0;
   private silenceMs = 0;
@@ -211,12 +229,53 @@ export class RealtimeMicCapture {
     if (this.active) return;
 
     this.active = true;
+    this.activeVoiceConfig = voiceConfig;
+    this.activeCallbacks = callbacks;
     this.voiceHoldMs = 0;
     this.silenceMs = 0;
     this.hasHeardSpeech = false;
     this.lastSampleTs = performance.now();
+    this.nativeSpectrum = { amplitude: 0, bands: [0, 0, 0] };
+    this.nativeSpeechDetected = false;
 
-    // Open real microphone stream for 60fps FFT Orb reactivity + local VAD
+    // Path A: Native Rust cpal audio engine inside Tauri (macOS CoreAudio / Windows WASAPI)
+    if (isTauriRuntime()) {
+      this.nativeMode = true;
+      try {
+        this.unlistenSpectrum = await listenAudioSpectrum((payload) => {
+          this.nativeSpectrum = {
+            amplitude: payload.amplitude,
+            bands: payload.bands,
+          };
+          this.nativeSpeechDetected = payload.speechDetected;
+        });
+        await startNativeMic();
+        return;
+      } catch (err) {
+        this.cleanupNativeListener();
+        this.active = false;
+        this.nativeMode = false;
+        callbacks.onError?.(
+          err instanceof Error ? err.message : String(err),
+        );
+        return;
+      }
+    }
+
+    // Path B: Browser preview fallback (standard Web Audio API)
+    this.nativeMode = false;
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== "function"
+    ) {
+      this.active = false;
+      callbacks.onError?.(
+        "当前浏览器环境不支持直接采集麦克风，请使用 HTTPS / localhost 或桌面客户端运行。",
+      );
+      return;
+    }
+
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -238,7 +297,7 @@ export class RealtimeMicCapture {
     } catch (err) {
       this.active = false;
       callbacks.onError?.(
-        `无法访问麦克风，请检查系统麦克风权限: ${err instanceof Error ? err.message : String(err)}`,
+        `无法访问麦克风，请检查麦克风权限: ${err instanceof Error ? err.message : String(err)}`,
       );
       return;
     }
@@ -257,11 +316,8 @@ export class RealtimeMicCapture {
           for (let i = evt.resultIndex; i < evt.results.length; i++) {
             const r = evt.results[i];
             const transcript = r?.[0]?.transcript ?? "";
-            if (r?.isFinal) {
-              finalAccum += transcript;
-            } else {
-              interim += transcript;
-            }
+            if (r?.isFinal) finalAccum += transcript;
+            else interim += transcript;
           }
           const preview = (finalAccum + interim).trim();
           if (preview) {
@@ -269,31 +325,25 @@ export class RealtimeMicCapture {
             callbacks.onInterimTranscript?.(preview);
           }
         };
-
         rec.onerror = (evt) => {
           if (evt.error && evt.error !== "aborted" && evt.error !== "no-speech") {
             callbacks.onError?.(`系统语音识别错误: ${evt.error}`);
           }
         };
-
         rec.onend = () => {
           const text = finalAccum.trim();
           finalAccum = "";
-          if (text) {
-            callbacks.onFinalTranscript(text);
-          }
+          if (text) callbacks.onFinalTranscript(text);
         };
-
         try {
           rec.start();
         } catch {
-          // Ignore double-start races
+          // ignore
         }
         return;
       }
     }
 
-    // OpenAI / Groq / SenseVoice / local whisper.cpp HTTP recording path
     if (this.stream && typeof MediaRecorder !== "undefined") {
       this.recordedChunks = [];
       const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
@@ -311,13 +361,9 @@ export class RealtimeMicCapture {
           try {
             const b64 = await blobToBase64(blob);
             const res = await transcribeVoice(b64, mime);
-            if (res.text) {
-              callbacks.onFinalTranscript(res.text);
-            }
+            if (res.text) callbacks.onFinalTranscript(res.text);
           } catch (err) {
-            callbacks.onError?.(
-              err instanceof Error ? err.message : String(err),
-            );
+            callbacks.onError?.(err instanceof Error ? err.message : String(err));
           }
         })();
       };
@@ -325,10 +371,6 @@ export class RealtimeMicCapture {
     }
   }
 
-  /**
-   * Samples live 60fps FFT spectrum for the Fluid Orb Shader and runs local RMS VAD
-   * for millisecond barge-in detection and silence auto-stop.
-   */
   sampleFrame(
     now: number,
     voiceConfig: VoiceEngineConfig,
@@ -339,39 +381,51 @@ export class RealtimeMicCapture {
     const dt = Math.max(0, Math.min(100, now - this.lastSampleTs));
     this.lastSampleTs = now;
 
-    if (!this.active || !this.analyser || !this.freqBins || !this.timeBins) {
+    if (!this.active) {
       return { amplitude: 0, bands: [0, 0, 0] };
     }
 
-    this.analyser.getByteTimeDomainData(this.timeBins);
-    this.analyser.getByteFrequencyData(this.freqBins);
+    let sample: AudioSpectrumSample;
+    let isSpeech: boolean;
 
-    // Compute normalized RMS amplitude
-    let sumSq = 0;
-    for (let i = 0; i < this.timeBins.length; i++) {
-      const centered = ((this.timeBins[i] ?? 128) - 128) / 128;
-      sumSq += centered * centered;
-    }
-    const rms = Math.sqrt(sumSq / this.timeBins.length);
-    const amplitude = Math.min(1, rms * 3.8);
-
-    const avgBand = (start: number, end: number): number => {
-      let acc = 0;
-      const count = Math.max(1, end - start);
-      for (let i = start; i < end; i++) {
-        acc += (this.freqBins?.[i] ?? 0) / 255;
+    if (this.nativeMode) {
+      sample = this.nativeSpectrum;
+      isSpeech = this.nativeSpeechDetected;
+    } else {
+      if (!this.analyser || !this.freqBins || !this.timeBins) {
+        return { amplitude: 0, bands: [0, 0, 0] };
       }
-      return Math.min(1, acc / count);
-    };
-    const n = this.freqBins.length;
-    const bands: [number, number, number] = [
-      avgBand(0, Math.floor(n * 0.18)),
-      avgBand(Math.floor(n * 0.18), Math.floor(n * 0.52)),
-      avgBand(Math.floor(n * 0.52), n),
-    ];
+      this.analyser.getByteTimeDomainData(this.timeBins);
+      this.analyser.getByteFrequencyData(this.freqBins);
 
-    // Local millisecond VAD for barge-in & silence detection
-    if (rms >= voiceConfig.vadEnergyThreshold) {
+      let sumSq = 0;
+      for (let i = 0; i < this.timeBins.length; i++) {
+        const centered = ((this.timeBins[i] ?? 128) - 128) / 128;
+        sumSq += centered * centered;
+      }
+      const rms = Math.sqrt(sumSq / this.timeBins.length);
+      const amplitude = Math.min(1, rms * 3.8);
+      const avgBand = (start: number, end: number): number => {
+        let acc = 0;
+        const count = Math.max(1, end - start);
+        for (let i = start; i < end; i++) {
+          acc += (this.freqBins?.[i] ?? 0) / 255;
+        }
+        return Math.min(1, acc / count);
+      };
+      const n = this.freqBins.length;
+      sample = {
+        amplitude,
+        bands: [
+          avgBand(0, Math.floor(n * 0.18)),
+          avgBand(Math.floor(n * 0.18), Math.floor(n * 0.52)),
+          avgBand(Math.floor(n * 0.52), n),
+        ],
+      };
+      isSpeech = rms >= voiceConfig.vadEnergyThreshold;
+    }
+
+    if (isSpeech) {
       this.voiceHoldMs += dt;
       this.silenceMs = 0;
       if (this.voiceHoldMs >= 120) {
@@ -390,12 +444,51 @@ export class RealtimeMicCapture {
       }
     }
 
-    return { amplitude, bands };
+    return sample;
+  }
+
+  private cleanupNativeListener(): void {
+    this.unlistenSpectrum?.();
+    this.unlistenSpectrum = null;
   }
 
   stop(): void {
     if (!this.active) return;
     this.active = false;
+
+    const callbacks = this.activeCallbacks;
+    const voiceConfig = this.activeVoiceConfig;
+
+    if (this.nativeMode) {
+      this.nativeMode = false;
+      this.cleanupNativeListener();
+      void (async () => {
+        try {
+          const rec = await stopNativeMic();
+          if (!rec.wavBase64 || rec.durationMs < 250) {
+            return;
+          }
+          if (voiceConfig?.sttMode === "openai_compatible") {
+            callbacks?.onInterimTranscript?.(
+              `已采集 ${(rec.durationMs / 1000).toFixed(1)}s 语音，正在转写...`,
+            );
+            const result = await transcribeVoice(rec.wavBase64, rec.mimeType);
+            if (result.text) {
+              callbacks?.onFinalTranscript(result.text);
+            } else {
+              callbacks?.onInfo?.("未识别到有效语音内容，请再试一次。");
+            }
+          } else {
+            callbacks?.onInfo?.(
+              `✓ 原生麦克风与声波极光球采集正常（已录 ${(rec.durationMs / 1000).toFixed(1)} 秒 16kHz WAV）！\n请打开「设置 → 操控与语音交互」，将 STT 切为 OpenAI / 硅基流动 SenseVoice / Groq 兼容模式，即可实现全链路语音转文字对话。`,
+            );
+          }
+        } catch (err) {
+          callbacks?.onError?.(err instanceof Error ? err.message : String(err));
+        }
+      })();
+      return;
+    }
 
     if (this.recognition) {
       try {
