@@ -195,23 +195,25 @@ export class CdpWebSocketClient {
 const DOM_PRUNE_SCRIPT = `(() => {
   const vw = window.innerWidth || 1280;
   const vh = window.innerHeight || 800;
-  const selectorList = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[contenteditable="true"]';
+  const selectorList = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[contenteditable="true"]';
   const els = Array.from(document.querySelectorAll(selectorList));
   const nodes = [];
   for (const el of els) {
     if (nodes.length >= 255) break;
     const rect = el.getBoundingClientRect();
-    if (rect.width < 4 || rect.height < 4) continue;
+    if (rect.width < 2 || rect.height < 2) continue;
     if (rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw) continue;
     const style = window.getComputedStyle(el);
     if (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) === 0) continue;
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag);
-    const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').replace(/\\s+/g, ' ').trim().slice(0, 64);
+    const label = (el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+    if (!label && tag === 'a' && !el.getAttribute('href')) continue;
     let cssSelector = tag;
     if (el.id) cssSelector = '#' + CSS.escape(el.id);
     else if (el.getAttribute('name')) cssSelector = tag + '[name="' + el.getAttribute('name').replace(/"/g, '') + '"]';
     else if (el.getAttribute('aria-label')) cssSelector = tag + '[aria-label="' + el.getAttribute('aria-label').replace(/"/g, '') + '"]';
+    else if (tag === 'a' && el.getAttribute('href')) cssSelector = 'a[href="' + el.getAttribute('href').replace(/"/g, '') + '"]';
     nodes.push({
       id: nodes.length + 1,
       role,
@@ -222,20 +224,26 @@ const DOM_PRUNE_SCRIPT = `(() => {
       interactive: true
     });
   }
-  return { url: location.href, title: document.title || '', nodes };
+  const rawBodyText = (document.body && (document.body.innerText || document.body.textContent)) || '';
+  const pageText = rawBodyText.replace(/\\s+/g, ' ').trim().slice(0, 1200);
+  return { url: location.href, title: document.title || '', pageText, nodes };
 })()`;
 
 export function formatPrunedDomSnapshot(raw: {
   url: string;
   title: string;
+  pageText?: string;
   nodes: PrunedDomNode[];
 }): PrunedDomSnapshot {
   const capped = raw.nodes.slice(0, 255);
   const lines = capped.map(
     (n) =>
-      `[${n.id}] ${n.role} "${n.label}" (${n.nx.toFixed(2)},${n.ny.toFixed(2)})`,
+      `[${n.id}] ${n.role} "${n.label}" sel=${n.selector} (${n.nx.toFixed(2)},${n.ny.toFixed(2)})`,
   );
-  const body = `URL: ${raw.url}\nTitle: ${raw.title}\nInteractive Elements (${capped.length}):\n${lines.join("\n")}`;
+  const textSection = raw.pageText?.trim()
+    ? `\nPage Text Excerpt:\n${raw.pageText.trim().slice(0, 1200)}\n`
+    : "\n";
+  const body = `URL: ${raw.url}\nTitle: ${raw.title}${textSection}Interactive Elements (${capped.length}):\n${lines.join("\n")}`;
   const compactPromptText = wrapUntrustedData(`browser:${raw.url}`, body);
   return {
     url: raw.url,
@@ -408,14 +416,44 @@ export class BrowserPipDriver {
 
   async navigate(url: string): Promise<void> {
     const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    const loadWait = new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        off();
+        resolve();
+      }, 4000);
+      const off = this.cdp.onEvent("Page.loadEventFired", () => {
+        clearTimeout(timer);
+        off();
+        resolve();
+      });
+    });
+
     await this.cdp.send("Page.navigate", { url: normalized });
     this.currentUrl = normalized;
+    await loadWait;
+    // Allow brief layout/paint settle before capturing initial preview frame
+    await new Promise((r) => setTimeout(r, 180));
+
+    let shotData = this.latestFrame?.jpegBase64;
+    try {
+      const shot = await this.cdp.send(
+        "Page.captureScreenshot",
+        { format: "jpeg", quality: 65 },
+        5000,
+      );
+      if (typeof shot["data"] === "string" && shot["data"].length > 0) {
+        shotData = shot["data"];
+      }
+    } catch {
+      // Keep screencast fallback if direct screenshot is unsupported (e.g. mock CDP)
+    }
+
     this.broadcast({
-      type: "status",
+      type: shotData ? "frame" : "status",
       state: this.state,
       url: this.currentUrl,
       title: this.currentTitle,
-      jpegBase64: this.latestFrame?.jpegBase64,
+      jpegBase64: shotData,
       viewportWidth: this.viewportWidth,
       viewportHeight: this.viewportHeight,
       timestamp: Date.now(),
@@ -444,7 +482,14 @@ export class BrowserPipDriver {
       returnByValue: true,
     });
     const resultObj = evalRes["result"] as
-      | { value?: { url?: string; title?: string; nodes?: PrunedDomNode[] } }
+      | {
+          value?: {
+            url?: string;
+            title?: string;
+            pageText?: string;
+            nodes?: PrunedDomNode[];
+          };
+        }
       | undefined;
     const val = resultObj?.value ?? {};
     this.currentUrl = val.url ?? this.currentUrl;
@@ -453,6 +498,7 @@ export class BrowserPipDriver {
     return formatPrunedDomSnapshot({
       url: this.currentUrl,
       title: this.currentTitle,
+      pageText: val.pageText,
       nodes: Array.isArray(val.nodes) ? val.nodes : [],
     });
   }

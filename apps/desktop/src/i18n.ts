@@ -396,8 +396,8 @@ const ZH_CN: UiMessages = {
   commandBar: {
     placeholder: "输入指令或直接粘贴截图...（回车发送，Shift+回车换行）",
     defaultMode: "默认",
-    multiStep: "✓ 多步自主",
-    singleStep: "单轮极速",
+    multiStep: "✓ 强制多步",
+    singleStep: "⚡ 智能执行",
     send: "发送 ↵",
     sending: "发送中...",
     close: "关闭 (ESC)",
@@ -604,8 +604,8 @@ const EN_US: UiMessages = {
   commandBar: {
     placeholder: "Ask Mingor or paste a screenshot... (Enter to send)",
     defaultMode: "Default",
-    multiStep: "✓ Autonomous",
-    singleStep: "Fast",
+    multiStep: "✓ Force Multi-Step",
+    singleStep: "⚡ Smart Auto",
     send: "Send ↵",
     sending: "Sending...",
     close: "Close (ESC)",
@@ -812,8 +812,8 @@ const JA_JP: UiMessages = {
   commandBar: {
     placeholder: "指示を入力または画像を貼り付け... (Enter で送信)",
     defaultMode: "標準",
-    multiStep: "✓ 自律実行",
-    singleStep: "高速単発",
+    multiStep: "✓ マルチ手順",
+    singleStep: "⚡ スマート実行",
     send: "送信 ↵",
     sending: "送信中...",
     close: "閉じる (ESC)",

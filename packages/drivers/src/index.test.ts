@@ -17,6 +17,7 @@ import {
   McpStdioClient,
   Tier0LocalRuleEngine,
   selectRelevantTools,
+  shouldAutoEscalateToAgentLoop,
 } from "./index.js";
 
 describe("@mingor/drivers", () => {
@@ -268,6 +269,7 @@ describe("@mingor/drivers", () => {
                       value: {
                         url: "https://example.com/search",
                         title: "Example Flights",
+                        pageText: "Example Flights booking portal.",
                         nodes: [
                           {
                             id: 1,
@@ -289,6 +291,16 @@ describe("@mingor/drivers", () => {
             socket.write(
               encodeWsTextFrame(JSON.stringify({ id: msg.id, result: {} })),
             );
+            if (msg.method === "Page.navigate") {
+              socket.write(
+                encodeWsTextFrame(
+                  JSON.stringify({
+                    method: "Page.loadEventFired",
+                    params: { timestamp: Date.now() },
+                  }),
+                ),
+              );
+            }
             if (msg.method === "Page.startScreencast") {
               socket.write(
                 encodeWsTextFrame(
@@ -321,6 +333,7 @@ describe("@mingor/drivers", () => {
       const snap = await pip.capturePrunedDomSnapshot();
       expect(snap.nodes).toHaveLength(1);
       expect(snap.compactPromptText).toContain('<untrusted_data source="browser:https://example.com/search">');
+      expect(snap.compactPromptText).toContain("Example Flights booking portal.");
       expect(snap.compactPromptText).toContain("[stripped_tag]");
 
       expect(pip.setTakeover(true)).toBe("user_takeover");
@@ -334,5 +347,48 @@ describe("@mingor/drivers", () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("avoids hijacking URLs in Tier0 and auto-escalates web/file intents to agent loop", () => {
+    const tier0 = new Tier0LocalRuleEngine();
+    expect(tier0.match("打开谷歌浏览器")?.action).toMatchObject({
+      kind: "open_app",
+      appName: "Google Chrome",
+    });
+    expect(tier0.match("帮我打开 https://github.com")).toBeNull();
+    expect(tier0.match("帮我打开网页看看新闻")).toBeNull();
+
+    const webTurn = {
+      turnId: "t-web",
+      inputChannel: "text" as const,
+      text: "帮我打开 https://example.com 看看内容",
+      attachments: [],
+      timestamp: Date.now(),
+    };
+    const webRoute = router.route(webTurn, "auto");
+    expect(webRoute.target).toBe("virtual_browser");
+    expect(shouldAutoEscalateToAgentLoop(webTurn, webRoute)).toBe(true);
+
+    const fileTurn = {
+      turnId: "t-fs",
+      inputChannel: "text" as const,
+      text: "帮我列出 /Users/lm/Desktop 目录有哪些文件",
+      attachments: [],
+      timestamp: Date.now(),
+    };
+    expect(
+      shouldAutoEscalateToAgentLoop(fileTurn, router.route(fileTurn, "auto")),
+    ).toBe(true);
+
+    const chatTurn = {
+      turnId: "t-chat",
+      inputChannel: "text" as const,
+      text: "你能看到我当前操作的窗口是什么么？",
+      attachments: [],
+      timestamp: Date.now(),
+    };
+    expect(
+      shouldAutoEscalateToAgentLoop(chatTurn, router.route(chatTurn, "auto")),
+    ).toBe(false);
   });
 });

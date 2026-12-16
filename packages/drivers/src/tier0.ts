@@ -36,15 +36,37 @@ const APP_ALIASES: Record<string, string> = {
   微信: "WeChat",
   wechat: "WeChat",
   浏览器: "Google Chrome",
+  谷歌浏览器: "Google Chrome",
+  "google chrome": "Google Chrome",
   chrome: "Google Chrome",
+  chrome浏览器: "Google Chrome",
   safari: "Safari",
+  safari浏览器: "Safari",
   备忘录: "Notes",
   notes: "Notes",
   记事本: "Notepad",
   notepad: "Notepad",
+  访达: "Finder",
+  finder: "Finder",
+  系统设置: "System Settings",
+  设置: "System Settings",
+  音乐: "Music",
+  music: "Music",
+  网易云音乐: "NeteaseMusic",
+  邮件: "Mail",
+  mail: "Mail",
+  日历: "Calendar",
+  calendar: "Calendar",
+  飞书: "Lark",
+  钉钉: "DingTalk",
+  企业微信: "WeCom",
+  cursor: "Cursor",
   "vs code": "Visual Studio Code",
   vscode: "Visual Studio Code",
 };
+
+const NON_LOCAL_APP_TARGET_PATTERN =
+  /(https?:\/\/|www\.|\.[a-z]{2,6}(\/|$)|网页|网站|网址|链接|新闻|页面|看看|查一下|搜索|然后|并且|并告诉我|里|中的|文件|目录|\/)/i;
 
 /**
  * Tier 0 deterministic local intent engine (0 LLM tokens, < 20ms latency).
@@ -134,9 +156,12 @@ export class Tier0LocalRuleEngine {
       };
     }
 
-    const openMatch = text.match(/^(?:帮我)?(?:打开|启动|open)\s*(.+)$/i);
+    const openMatch = text.match(/^(?:帮我|请)?(?:打开|启动|open)\s*(.+)$/i);
     if (openMatch?.[1]) {
-      const rawTarget = openMatch[1].trim().replace(/[。！!.]+$/, "");
+      const rawTarget = openMatch[1].trim().replace(/[。！!?？.]+$/, "");
+      if (NON_LOCAL_APP_TARGET_PATTERN.test(rawTarget)) {
+        return null;
+      }
       const canonical =
         APP_ALIASES[rawTarget.toLowerCase()] ?? rawTarget;
       if (canonical.length > 0 && canonical.length <= 32) {

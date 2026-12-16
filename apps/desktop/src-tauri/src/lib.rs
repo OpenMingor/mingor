@@ -78,6 +78,7 @@ pub struct AppRuntimeState {
     pub http: reqwest::Client,
     pub pip_stream_active: Arc<AtomicBool>,
     pub orb_layout: StdMutex<OrbWindowLayoutState>,
+    pub chat_history: RwLock<Vec<HistoryItem>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1110,6 +1111,84 @@ async fn clear_audit_timeline(state: State<'_, AppRuntimeState>) -> Result<bool,
     Ok(res.status().is_success())
 }
 
+fn append_chat_history(state: &AppRuntimeState, user_text: &str, assistant_text: &str) {
+    let u = user_text.trim();
+    let a = assistant_text.trim();
+    if u.is_empty() || a.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = state.chat_history.write() {
+        guard.push(HistoryItem {
+            role: "user".into(),
+            content: u.chars().take(1500).collect(),
+        });
+        guard.push(HistoryItem {
+            role: "assistant".into(),
+            content: a.chars().take(1500).collect(),
+        });
+        if guard.len() > 10 {
+            let drop_count = guard.len() - 10;
+            guard.drain(..drop_count);
+        }
+    }
+}
+
+fn handle_stream_side_effects(
+    app: &AppHandle,
+    state: &AppRuntimeState,
+    endpoint_base: &str,
+    json_val: &serde_json::Value,
+    assistant_acc: &mut String,
+) {
+    let evt_type = json_val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match evt_type {
+        "approval_required" => {
+            let _ = app.emit("mingor://orb-state", "waiting_approval");
+        }
+        "tool_call" => {
+            let _ = app.emit("mingor://orb-state", "acting");
+            let tool_name = json_val
+                .get("toolName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if tool_name.starts_with("browser.") {
+                ensure_pip_stream_pump(
+                    app.clone(),
+                    endpoint_base.to_string(),
+                    state.sidecar.session_token().to_string(),
+                    state.pip_stream_active.clone(),
+                );
+                if let Some(win) = app.get_webview_window("pip-stage") {
+                    let _ = win.show();
+                }
+            }
+        }
+        "route" => {
+            if json_val.get("target").and_then(|v| v.as_str()) == Some("virtual_browser") {
+                ensure_pip_stream_pump(
+                    app.clone(),
+                    endpoint_base.to_string(),
+                    state.sidecar.session_token().to_string(),
+                    state.pip_stream_active.clone(),
+                );
+            }
+        }
+        "delta" => {
+            if let Some(txt) = json_val.get("text").and_then(|v| v.as_str()) {
+                assistant_acc.push_str(txt);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tauri::command]
+fn clear_chat_history(state: State<'_, AppRuntimeState>) -> Result<(), String> {
+    let mut guard = state.chat_history.write().map_err(|e| e.to_string())?;
+    guard.clear();
+    Ok(())
+}
+
 #[tauri::command]
 async fn run_autonomous_agent(
     app: AppHandle,
@@ -1128,15 +1207,23 @@ async fn run_autonomous_agent(
         return submit_user_turn(app, state, turn, Vec::new()).await;
     }
 
+    let prior_history = state
+        .chat_history
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let user_text_snapshot = turn.text.clone();
+
     let desktop_context =
         collect_desktop_context_and_optional_screen(&*state.platform, &cfg, &mut turn);
 
     let endpoint = state.sidecar.get_or_spawn().await?;
+    let endpoint_base = endpoint.base_url();
     let _ = app.emit("mingor://orb-state", "acting");
 
     let response = state
         .http
-        .post(format!("{}/v1/agent/run", endpoint.base_url()))
+        .post(format!("{endpoint_base}/v1/agent/run"))
         .header(
             "Authorization",
             format!("Bearer {}", state.sidecar.session_token()),
@@ -1145,6 +1232,7 @@ async fn run_autonomous_agent(
             "turn": turn,
             "config": cfg,
             "apiKey": api_key,
+            "history": prior_history,
             "desktopContext": desktop_context,
         }))
         .send()
@@ -1153,6 +1241,7 @@ async fn run_autonomous_agent(
 
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
+    let mut assistant_acc = String::new();
 
     while let Some(chunk_res) = stream.next().await {
         let bytes = chunk_res.map_err(|e| format!("Agent stream read failed: {e}"))?;
@@ -1162,15 +1251,20 @@ async fn run_autonomous_agent(
             buffer.drain(..=pos);
             if let Some(payload) = line.strip_prefix("data:") {
                 if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(payload.trim()) {
-                    if json_val.get("type").and_then(|v| v.as_str()) == Some("approval_required") {
-                        let _ = app.emit("mingor://orb-state", "waiting_approval");
-                    }
+                    handle_stream_side_effects(
+                        &app,
+                        &state,
+                        &endpoint_base,
+                        &json_val,
+                        &mut assistant_acc,
+                    );
                     let _ = app.emit("mingor://chat-stream", json_val);
                 }
             }
         }
     }
 
+    append_chat_history(&state, &user_text_snapshot, &assistant_acc);
     let _ = app.emit("mingor://orb-state", "idle");
     Ok(())
 }
@@ -1246,13 +1340,25 @@ async fn submit_user_turn(
         return Ok(());
     }
 
+    let effective_history = if history.is_empty() {
+        state
+            .chat_history
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    } else {
+        history
+    };
+    let user_text_snapshot = turn.text.clone();
+
     let desktop_context =
         collect_desktop_context_and_optional_screen(&*state.platform, &cfg, &mut turn);
 
     let endpoint = state.sidecar.get_or_spawn().await?;
+    let endpoint_base = endpoint.base_url();
     let response = state
         .http
-        .post(format!("{}/v1/chat/stream", endpoint.base_url()))
+        .post(format!("{endpoint_base}/v1/chat/stream"))
         .header(
             "Authorization",
             format!("Bearer {}", state.sidecar.session_token()),
@@ -1261,7 +1367,7 @@ async fn submit_user_turn(
             "turn": turn,
             "config": cfg,
             "apiKey": api_key,
-            "history": history,
+            "history": effective_history,
             "desktopContext": desktop_context,
         }))
         .send()
@@ -1277,6 +1383,7 @@ async fn submit_user_turn(
 
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
+    let mut assistant_acc = String::new();
 
     while let Some(chunk_res) = stream.next().await {
         let bytes = chunk_res.map_err(|e| format!("Stream read failed: {e}"))?;
@@ -1288,12 +1395,20 @@ async fn submit_user_turn(
             if let Some(payload) = line.strip_prefix("data:") {
                 let trimmed = payload.trim();
                 if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    handle_stream_side_effects(
+                        &app,
+                        &state,
+                        &endpoint_base,
+                        &json_val,
+                        &mut assistant_acc,
+                    );
                     let _ = app.emit("mingor://chat-stream", json_val);
                 }
             }
         }
     }
 
+    append_chat_history(&state, &user_text_snapshot, &assistant_acc);
     let _ = app.emit("mingor://orb-state", "idle");
     Ok(())
 }
@@ -1315,6 +1430,7 @@ pub fn run() {
         http: reqwest::Client::new(),
         pip_stream_active: Arc::new(AtomicBool::new(false)),
         orb_layout: StdMutex::new(OrbWindowLayoutState::default()),
+        chat_history: RwLock::new(Vec::new()),
     };
 
     let cmd_bar_shortcut: Option<Shortcut> = "CommandOrControl+Shift+Space".parse().ok();
@@ -1441,6 +1557,7 @@ pub fn run() {
             run_autonomous_agent,
             steer_autonomous_agent,
             submit_user_turn,
+            clear_chat_history,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mingor desktop shell");

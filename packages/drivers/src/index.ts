@@ -14,9 +14,29 @@ export interface RouteDecision {
 }
 
 const WEB_INTENT_PATTERN =
-  /(网页|网站|搜索|查一下|比价|航班|机票|酒店|github|google|browser|http:\/\/|https:\/\/|填表|下单)/i;
+  /(网页|网站|网址|虚拟浏览器|小窗|搜索|查一下|比价|航班|机票|酒店|github|google|browser|http:\/\/|https:\/\/|www\.|\.[a-z]{2,6}\/|填表|下单)/i;
 const HOST_NATIVE_PATTERN =
   /(本地|桌面|文件夹|微信|excel|word|finder|资源管理器|终端|屏幕|这个报错|当前窗口|截图|打开应用)/i;
+const AUTONOMOUS_TOOL_INTENT_PATTERN =
+  /(列出.*(文件|目录|包)|有哪些(文件|目录|子目录)|读取.*文件|查看.*文件|写入.*文件|创建.*文件|删除.*文件|运行.*命令|执行.*命令|打开.*(网页|网站|http|www\.|\.com|\.org|\.io)|虚拟浏览器|用浏览器|访问.*(http|www\.|\.com|\.org)|\/Users\/|~\/|list_dir|read_file|write_file)/i;
+
+/**
+ * Determines whether a user turn submitted through the default chat endpoint
+ * should automatically escalate into the multi-step AutonomousAgentLoop
+ * (so users never need to toggle a hidden "multi-step" button to run tools).
+ */
+export function shouldAutoEscalateToAgentLoop(
+  input: UserTurnInput,
+  route: RouteDecision,
+): boolean {
+  if (input.overrideExecutionMode === "virtual_stage") {
+    return true;
+  }
+  if (route.target === "virtual_browser") {
+    return true;
+  }
+  return AUTONOMOUS_TOOL_INTENT_PATTERN.test(input.text);
+}
 
 export class ExecutionRouter {
   /**

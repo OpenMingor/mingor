@@ -134,6 +134,7 @@ export function OrbWindow(): React.ReactElement {
 
   const lastTurnChannelRef = useRef<"voice" | "text">("text");
   const activeTurnIdRef = useRef<string | null>(null);
+  const showingToolStatusRef = useRef<boolean>(false);
 
   const hasExpandedOverlay =
     Boolean(pendingApproval) || showHud || Boolean(contextMenu);
@@ -389,13 +390,30 @@ export function OrbWindow(): React.ReactElement {
               rawMechanicalParams: evt.rawMechanicalParams,
               summary: evt.summary,
             });
+          } else if (evt.type === "tool_call") {
+            setOrbState("acting");
+            showingToolStatusRef.current = true;
+            const paramPreview = Object.entries(evt.rawMechanicalParams)
+              .slice(0, 2)
+              .map(([k, v]) => `${k}=${v}`)
+              .join(" ");
+            setHudMeta(`ACTING · ${evt.toolName}`);
+            setHudText(
+              `⚡ ${evt.toolName}${paramPreview ? ` (${paramPreview})` : ""}`,
+            );
+            setShowHud(true);
+            if (evt.toolName.startsWith("browser.")) {
+              void openDesktopWindow("pip-stage");
+            }
           } else if (evt.type === "tool_result") {
             setPendingApproval(null);
+            showingToolStatusRef.current = true;
             setHudMeta(`${evt.ok ? "PASSED" : "BLOCKED"} · ${evt.toolName}`);
             setHudText(evt.summary);
             setShowHud(true);
           } else if (evt.type === "route") {
             activeTurnIdRef.current = evt.turnId;
+            showingToolStatusRef.current = false;
             ttsRef.current?.stop();
             setHudText("");
             setHudMeta(`${evt.modelUsed} · ${evt.target}`);
@@ -404,12 +422,15 @@ export function OrbWindow(): React.ReactElement {
               void openDesktopWindow("pip-stage");
             }
           } else if (evt.type === "delta") {
+            const resetFromToolStatus = showingToolStatusRef.current;
+            showingToolStatusRef.current = false;
             if (
-              activeTurnIdRef.current &&
-              evt.turnId &&
-              evt.turnId !== activeTurnIdRef.current
+              resetFromToolStatus ||
+              (activeTurnIdRef.current &&
+                evt.turnId &&
+                evt.turnId !== activeTurnIdRef.current)
             ) {
-              activeTurnIdRef.current = evt.turnId;
+              if (evt.turnId) activeTurnIdRef.current = evt.turnId;
               setHudText(evt.text);
             } else {
               if (!activeTurnIdRef.current && evt.turnId) {

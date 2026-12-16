@@ -76,6 +76,7 @@ export interface AutonomousRunOptions {
   config: MingorConfig;
   profile: ModelProfile;
   apiKey?: string;
+  history?: Array<{ role: "user" | "assistant"; content: string }>;
   desktopContext?: DesktopContextSnapshot;
   emit: (evt: ChatStreamEvent) => void;
   signal?: AbortSignal;
@@ -156,6 +157,7 @@ export class AutonomousAgentLoop {
       }
 
       const compacted = this.compactor.compact(stepRecords, config.costPolicy);
+      const priorHistory = (options.history ?? []).slice(-6);
       const messages: LlmMessage[] = [
         {
           role: "system",
@@ -164,6 +166,7 @@ export class AutonomousAgentLoop {
             options.desktopContext,
           ),
         },
+        ...priorHistory,
         {
           role: "user",
           content: turn.text,
@@ -271,9 +274,15 @@ export class AutonomousAgentLoop {
         });
 
         batchOutputs.push(
-          `${act.tool}(${outcome.ok ? "ok" : outcome.decision}): ${outcome.output.slice(0, 400)}`,
+          `${act.tool}(${outcome.ok ? "ok" : outcome.decision}): ${outcome.output.slice(0, 2400)}`,
         );
-        if (act.tool === "browser.snapshot" && outcome.ok) {
+        if (
+          (act.tool === "browser.snapshot" ||
+            act.tool === "fs.list_dir" ||
+            act.tool === "fs.read_file" ||
+            act.tool === "shell.exec") &&
+          outcome.ok
+        ) {
           latestRawSnapshot = outcome.output;
         }
       }
@@ -287,7 +296,7 @@ export class AutonomousAgentLoop {
 
       stepRecords.push({
         stepIndex: stepCounter,
-        actionSummary: combinedSummary.slice(0, 500),
+        actionSummary: combinedSummary.slice(0, 2600),
         rawDomOrAxTree: latestRawSnapshot,
         sourceLabel: "autonomous_loop",
       });

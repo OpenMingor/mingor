@@ -231,7 +231,11 @@ async function* streamOpenAiResponses(
   req: LlmCompletionRequest,
   baseUrl: string,
 ): AsyncGenerator<LlmStreamChunk> {
-  const endpoint = `${trimTrailingSlash(baseUrl)}/responses`;
+  const cleanBase = trimTrailingSlash(baseUrl);
+  const endpointsToTry = [`${cleanBase}/responses`];
+  if (!/\/v\d+$/.test(cleanBase)) {
+    endpointsToTry.push(`${cleanBase}/v1/responses`);
+  }
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
@@ -283,23 +287,34 @@ async function* streamOpenAiResponses(
     body["max_output_tokens"] = req.maxTokens;
   }
 
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal: req.signal,
-  });
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => res.statusText);
+  let res: Response | null = null;
+  let lastErrText = "";
+  for (let i = 0; i < endpointsToTry.length; i += 1) {
+    const candidate = endpointsToTry[i]!;
+    const attempt = await fetch(candidate, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: req.signal,
+    });
+    if (attempt.ok) {
+      res = attempt;
+      break;
+    }
+    lastErrText = await attempt.text().catch(() => attempt.statusText);
+    if (attempt.status === 404 && i + 1 < endpointsToTry.length) {
+      continue;
+    }
     throw new Error(
-      `Responses API request failed (${res.status}): ${errText.slice(0, 300)}`,
+      `Responses API request failed (${attempt.status}): ${lastErrText.slice(0, 300)}`,
     );
   }
-  if (!res.body) {
+
+  if (!res || !res.body) {
     throw new Error("Empty response stream from Responses API");
   }
 
+  let emittedDelta = false;
   for await (const payload of parseSseStream(res.body)) {
     if (payload === "[DONE]") {
       yield { type: "done" };
@@ -316,11 +331,16 @@ async function* streamOpenAiResponses(
     if (evtType === "response.output_text.delta") {
       const delta = evt["delta"];
       if (typeof delta === "string" && delta.length > 0) {
+        emittedDelta = true;
         yield { type: "delta", text: delta };
       }
     } else if (evtType === "response.completed") {
       const resp = evt["response"] as
         | {
+            output_text?: string;
+            output?: Array<{
+              content?: Array<{ type?: string; text?: string }>;
+            }>;
             usage?: {
               input_tokens?: number;
               output_tokens?: number;
@@ -328,6 +348,20 @@ async function* streamOpenAiResponses(
             };
           }
         | undefined;
+      if (!emittedDelta && resp) {
+        let fallbackText =
+          typeof resp.output_text === "string" ? resp.output_text : "";
+        if (!fallbackText && Array.isArray(resp.output)) {
+          fallbackText = resp.output
+            .flatMap((item) => item.content ?? [])
+            .map((part) => (typeof part.text === "string" ? part.text : ""))
+            .join("");
+        }
+        if (fallbackText.length > 0) {
+          emittedDelta = true;
+          yield { type: "delta", text: fallbackText };
+        }
+      }
       if (resp?.usage && typeof resp.usage.input_tokens === "number") {
         yield {
           type: "usage",

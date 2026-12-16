@@ -6,6 +6,7 @@ import {
   ExecutionRouter,
   GuardedToolExecutor,
   Tier0LocalRuleEngine,
+  shouldAutoEscalateToAgentLoop,
 } from "@mingor/drivers";
 import {
   ActionSecurityGuard,
@@ -663,6 +664,7 @@ export async function startAuthenticatedSidecar(options: {
           config,
           profile,
           apiKey,
+          history: body.history,
           desktopContext,
           signal: controller.signal,
           emit: (evt) => writeSseEvent(res, evt),
@@ -772,6 +774,34 @@ export async function startAuthenticatedSidecar(options: {
 
       const controller = new AbortController();
       activeControllers.set(turn.turnId, controller);
+
+      // Automatically escalate web / file / command intents to AutonomousAgentLoop
+      // so users can drive browsers & tools seamlessly from normal text or voice input.
+      if (shouldAutoEscalateToAgentLoop(turn, routeDecision)) {
+        try {
+          await autonomousLoop.run({
+            turn,
+            config,
+            profile,
+            apiKey,
+            history,
+            desktopContext,
+            signal: controller.signal,
+            emit: (evt) => writeSseEvent(res, evt),
+          });
+          writeSseEvent(res, { type: "done", turnId: turn.turnId });
+        } catch (err) {
+          writeSseEvent(res, {
+            type: "error",
+            turnId: turn.turnId,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        } finally {
+          activeControllers.delete(turn.turnId);
+          res.end();
+        }
+        return;
+      }
 
       const runStreamAttempt = async (
         attachmentsToSend: typeof turn.attachments,
