@@ -240,4 +240,69 @@ describe("@mingor/agent-core", () => {
     expect(rawStream).toContain("明哥收到！");
     expect(rawStream).toContain('"type":"done"');
   });
+
+  it("proxies authenticated STT & TTS endpoints via 127.0.0.1 sidecar", async () => {
+    const mockVoice = await startMockServer((req, res) => {
+      if (req.url?.includes("/audio/transcriptions")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ text: "明哥帮我看看今天的日程" }));
+      } else if (req.url?.includes("/audio/speech")) {
+        res.writeHead(200, { "Content-Type": "audio/mpeg" });
+        res.end(Buffer.from("FAKE_MP3_BYTES"));
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+
+    const token = "b".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const cfg = createDefaultConfig();
+    cfg.voiceEngine.sttMode = "openai_compatible";
+    cfg.voiceEngine.sttBaseUrl = mockVoice.url;
+    cfg.voiceEngine.ttsMode = "openai_compatible";
+    cfg.voiceEngine.ttsBaseUrl = mockVoice.url;
+
+    const sttRes = await fetch(
+      `http://${sidecar.host}:${sidecar.port}/v1/voice/transcribe`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          audioBase64: Buffer.from("FAKE_AUDIO").toString("base64"),
+          mimeType: "audio/webm",
+          voiceConfig: cfg.voiceEngine,
+          apiKey: "sk-voice",
+        }),
+      },
+    );
+    expect(sttRes.status).toBe(200);
+    const sttJson = (await sttRes.json()) as { text: string };
+    expect(sttJson.text).toBe("明哥帮我看看今天的日程");
+
+    const ttsRes = await fetch(
+      `http://${sidecar.host}:${sidecar.port}/v1/voice/synthesize`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          text: "好的，马上帮你查。",
+          voiceConfig: cfg.voiceEngine,
+          apiKey: "sk-voice",
+        }),
+      },
+    );
+    expect(ttsRes.status).toBe(200);
+    const ttsJson = (await ttsRes.json()) as { audioBase64: string; mimeType: string };
+    expect(Buffer.from(ttsJson.audioBase64, "base64").toString()).toBe("FAKE_MP3_BYTES");
+    expect(ttsJson.mimeType).toContain("audio/mpeg");
+  });
 });

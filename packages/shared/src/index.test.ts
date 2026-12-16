@@ -4,6 +4,7 @@ import {
   MingorConfigSchema,
   NormalizedRectSchema,
   PROVIDER_PRESETS,
+  SentenceChunker,
   SidecarMessageSchema,
   createDefaultConfig,
   getProviderPreset,
@@ -67,5 +68,19 @@ describe("@mingor/shared schemas", () => {
       clientId: "desktop",
     });
     expect(valid.type).toBe("auth");
+  });
+
+  it("splits streaming text into low-latency spoken clauses and strips Markdown", () => {
+    const chunker = new SentenceChunker();
+    expect(chunker.push("你好，我马上")).toEqual([]);
+    const fastFirst = chunker.push("帮你打开浏览器查机票，");
+    expect(fastFirst).toEqual(["你好，我马上帮你打开浏览器查机票，"]);
+
+    const second = chunker.push("请稍等。");
+    expect(second).toEqual(["请稍等。"]);
+
+    const md = chunker.push("**已完成** `[点击查看](https://example.com)` 全部任务！");
+    expect(md[0]).not.toContain("**");
+    expect(chunker.flush()).toBeNull();
   });
 });

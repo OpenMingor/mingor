@@ -7,9 +7,11 @@ import {
   MingorConfigSchema,
   ModelProfileSchema,
   UserTurnInputSchema,
+  VoiceEngineConfigSchema,
   type ChatStreamEvent,
 } from "@mingor/shared";
 import { UnifiedLlmClient } from "../llm/client.js";
+import { VoiceApiClient } from "../voice/client.js";
 import { verifySidecarToken } from "../steeringAndAuth.js";
 
 const ChatRequestBodySchema = z.object({
@@ -28,6 +30,19 @@ const ChatRequestBodySchema = z.object({
 
 const TestConnectionBodySchema = z.object({
   profile: ModelProfileSchema,
+  apiKey: z.string().optional(),
+});
+
+const VoiceTranscribeBodySchema = z.object({
+  audioBase64: z.string().min(1),
+  mimeType: z.string().min(1),
+  voiceConfig: VoiceEngineConfigSchema,
+  apiKey: z.string().optional(),
+});
+
+const VoiceSynthesizeBodySchema = z.object({
+  text: z.string().min(1).max(2000),
+  voiceConfig: VoiceEngineConfigSchema,
   apiKey: z.string().optional(),
 });
 
@@ -78,6 +93,7 @@ export async function startAuthenticatedSidecar(options: {
   }
 
   const llm = options.llmClient ?? new UnifiedLlmClient();
+  const voiceClient = new VoiceApiClient();
   const router = new ExecutionRouter();
   const activeControllers = new Map<string, AbortController>();
 
@@ -129,6 +145,65 @@ export async function startAuthenticatedSidecar(options: {
           JSON.stringify({
             ok: false,
             message: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+      return;
+    }
+
+    if (req.method === "POST" && url === "/v1/voice/transcribe") {
+      try {
+        const parsed = VoiceTranscribeBodySchema.parse(await readJsonBody(req));
+        const ctrl = new AbortController();
+        const reqId = `stt-${Date.now()}`;
+        activeControllers.set(reqId, ctrl);
+        try {
+          const result = await voiceClient.transcribe({
+            audioBase64: parsed.audioBase64,
+            mimeType: parsed.mimeType,
+            voiceConfig: parsed.voiceConfig,
+            apiKey: parsed.apiKey,
+            signal: ctrl.signal,
+          });
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(result));
+        } finally {
+          activeControllers.delete(reqId);
+        }
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+      return;
+    }
+
+    if (req.method === "POST" && url === "/v1/voice/synthesize") {
+      try {
+        const parsed = VoiceSynthesizeBodySchema.parse(await readJsonBody(req));
+        const ctrl = new AbortController();
+        const reqId = `tts-${Date.now()}`;
+        activeControllers.set(reqId, ctrl);
+        try {
+          const result = await voiceClient.synthesize({
+            text: parsed.text,
+            voiceConfig: parsed.voiceConfig,
+            apiKey: parsed.apiKey,
+            signal: ctrl.signal,
+          });
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(result));
+        } finally {
+          activeControllers.delete(reqId);
+        }
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: err instanceof Error ? err.message : String(err),
           }),
         );
       }
