@@ -38,11 +38,22 @@ export interface GuardEvaluation {
 
 const FORBIDDEN_SHELL_PATTERNS: RegExp[] = [
   /\brm\s+-[a-zA-Z]*r[a-zA-Z]*f\b/i,
+  /\brm\s+-[a-zA-Z]*f[a-zA-Z]*r\b/i,
+  /\brm\b(?=.*\s-r\b)(?=.*\s-f\b)/i,
+  /\brm\b(?=.*--recursive)(?=.*--force)/i,
   /\bmkfs\b/i,
   /\bdd\s+if=/i,
   /\bcurl\b[^|]*\|\s*(sh|bash|zsh)\b/i,
   /\bwget\b[^|]*\|\s*(sh|bash|zsh)\b/i,
   /:\(\)\s*\{\s*:\|:&\s*\};:/,
+];
+
+const FORBIDDEN_SENSITIVE_PATH_PATTERNS: RegExp[] = [
+  /(^|[/\\])\.ssh([/\\]|$)/i,
+  /(^|[/\\])\.aws[/\\]credentials/i,
+  /(^|[/\\])(Google[/\\]Chrome|Microsoft Edge|BraveSoftware|Safari)[/\\].*(Cookies|Login Data|Local State)/i,
+  /(^|[/\\])keychains[/\\]login\.keychain/i,
+  /^\/etc\/shadow$/i,
 ];
 
 const PAYMENT_OR_DESTRUCTIVE_KEYWORDS: RegExp[] = [
@@ -87,20 +98,56 @@ function extractRawMechanicalParams(
   return out;
 }
 
+function reconstructShellCommand(
+  params: Record<string, unknown>,
+  rawParams: Record<string, string>,
+  fallback: string,
+): string {
+  if (typeof rawParams["command"] === "string" && rawParams["command"].trim()) {
+    return rawParams["command"];
+  }
+  const program =
+    typeof params["program"] === "string" ? params["program"].trim() : "";
+  const rawArgs = params["args"];
+  if (program) {
+    const argParts = Array.isArray(rawArgs)
+      ? rawArgs.map((a) => String(a))
+      : typeof rawArgs === "string"
+        ? [rawArgs]
+        : [];
+    return [program, ...argParts].join(" ");
+  }
+  return fallback;
+}
+
 export class ActionSecurityGuard {
   evaluate(action: ProposedToolAction): GuardEvaluation {
     const rawParams = extractRawMechanicalParams(action.params);
     const serializedAll = Object.values(rawParams).join(" ");
 
-    // Level 3 Forbidden red lines: catastrophic shell commands or payment triggers
+    // Level 3 Forbidden red lines: catastrophic shell commands, credential theft, or payment triggers
     if (action.toolName === "shell.exec") {
-      const cmd = rawParams["command"] ?? serializedAll;
+      const cmd = reconstructShellCommand(action.params, rawParams, serializedAll);
       for (const pattern of FORBIDDEN_SHELL_PATTERNS) {
         if (pattern.test(cmd)) {
           return {
             riskLevel: "forbidden",
             requiresApproval: false,
             blockedReason: `Blocked high-risk shell command matching policy rule: ${pattern.source}`,
+          };
+        }
+      }
+    }
+
+    if (action.toolName.startsWith("fs.")) {
+      const targetPath = String(action.params["path"] ?? "");
+      for (const pattern of FORBIDDEN_SENSITIVE_PATH_PATTERNS) {
+        if (pattern.test(targetPath)) {
+          return {
+            riskLevel: "forbidden",
+            requiresApproval: false,
+            blockedReason:
+              "Blocked access to sensitive credential or primary browser cookie store.",
           };
         }
       }

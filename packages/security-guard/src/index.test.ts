@@ -32,6 +32,39 @@ describe("@mingor/security-guard", () => {
     expect(shellRes.riskLevel).toBe("forbidden");
     expect(shellRes.requiresApproval).toBe(false);
 
+    // Structured { program, args } format must NOT bypass forbidden shell rules
+    const shellArrRes = guard.evaluate({
+      actionId: "act-1b",
+      toolName: "shell.exec",
+      params: { program: "rm", args: ["-rf", "/"] },
+    });
+    expect(shellArrRes.riskLevel).toBe("forbidden");
+    expect(shellArrRes.requiresApproval).toBe(false);
+
+    const shellSplitRes = guard.evaluate({
+      actionId: "act-1c",
+      toolName: "shell.exec",
+      params: { program: "rm", args: ["-r", "-f", "/tmp/demo"] },
+    });
+    expect(shellSplitRes.riskLevel).toBe("forbidden");
+
+    // Sensitive credential & primary browser cookie paths are strictly forbidden
+    const sshRes = guard.evaluate({
+      actionId: "act-1d",
+      toolName: "fs.read_file",
+      params: { path: "/Users/lm/.ssh/id_rsa" },
+    });
+    expect(sshRes.riskLevel).toBe("forbidden");
+
+    const cookieRes = guard.evaluate({
+      actionId: "act-1e",
+      toolName: "fs.read_file",
+      params: {
+        path: "/Users/lm/Library/Application Support/Google/Chrome/Default/Cookies",
+      },
+    });
+    expect(cookieRes.riskLevel).toBe("forbidden");
+
     const payRes = guard.evaluate({
       actionId: "act-2",
       toolName: "browser.submit_form",
