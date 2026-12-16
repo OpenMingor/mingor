@@ -490,4 +490,68 @@ describe("@mingor/agent-core", () => {
     const listJson = (await listRes.json()) as { skills: Array<{ id: string }> };
     expect(listJson.skills.map((s) => s.id)).toContain("open-github");
   });
+
+  it("executes multi-step AutonomousAgentLoop with guarded tool calls and loop breaker", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mingor-loop-test-"));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+    await fs.writeFile(path.join(tmpDir, "quarterly.txt"), "Q4 Revenue +42%", "utf-8");
+
+    let callCount = 0;
+    const mockLlm = await startMockServer((_req, res) => {
+      callCount += 1;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (callCount === 1) {
+        const plan = `<mingor_actions>${JSON.stringify([
+          { tool: "fs.list_dir", params: { path: tmpDir } },
+        ])}</mingor_actions>`;
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: plan } }] })}\n\n`);
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: "已检查目录，发现文件 quarterly.txt。" } }],
+          })}\n\n`,
+        );
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const token = "e".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({
+      sessionToken: token,
+      skillStoragePath: path.join(tmpDir, "skills.json"),
+    });
+    cleanups.push(sidecar.close);
+
+    const cfg = createDefaultConfig();
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+
+    const runRes = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/agent/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-auto-1",
+          inputChannel: "text",
+          text: `帮我列出 ${tmpDir} 里有什么文件`,
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-loop-test",
+      }),
+    });
+
+    expect(runRes.status).toBe(200);
+    const bodyText = await runRes.text();
+    expect(bodyText).toContain('"type":"tool_call"');
+    expect(bodyText).toContain('"toolName":"fs.list_dir"');
+    expect(bodyText).toContain('"type":"tool_result"');
+    expect(bodyText).toContain("quarterly.txt");
+    expect(bodyText).toContain("已检查目录，发现文件 quarterly.txt。");
+    expect(callCount).toBe(2);
+  });
 });

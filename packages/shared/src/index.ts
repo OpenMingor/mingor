@@ -99,6 +99,7 @@ export const TokenBudgetPolicySchema = z.object({
 export type TokenBudgetPolicy = z.infer<typeof TokenBudgetPolicySchema>;
 
 export const MingorConfigSchema = z.object({
+  onboardingCompleted: z.boolean().default(false),
   outputMode: OutputModeSchema,
   executionMode: ExecutionModeSchema,
   micTriggerMode: MicTriggerModeSchema,
@@ -154,6 +155,7 @@ export function createBudgetPolicyForPreset(
 
 export function createDefaultConfig(): MingorConfig {
   return {
+    onboardingCompleted: false,
     outputMode: "smart_follow",
     executionMode: "auto",
     micTriggerMode: "push_to_talk",

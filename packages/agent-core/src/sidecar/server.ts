@@ -23,9 +23,10 @@ import {
   type ChatStreamEvent,
 } from "@mingor/shared";
 import { UnifiedLlmClient } from "../llm/client.js";
+import { AutonomousAgentLoop } from "../loop/autonomousLoop.js";
 import { SkillCacheEngine } from "../skills/skillCache.js";
 import { VoiceApiClient } from "../voice/client.js";
-import { verifySidecarToken } from "../steeringAndAuth.js";
+import { SteerableTaskQueue, verifySidecarToken } from "../steeringAndAuth.js";
 
 const ChatRequestBodySchema = z.object({
   turn: UserTurnInputSchema,
@@ -86,6 +87,11 @@ const PipTakeoverBodySchema = z.object({
 
 const SkillIdBodySchema = z.object({
   id: z.string().min(1),
+});
+
+const SteerBodySchema = z.object({
+  disposition: z.enum(["steer", "abort"]),
+  turn: UserTurnInputSchema,
 });
 
 const SYSTEM_PROMPT = [
@@ -149,6 +155,13 @@ export async function startAuthenticatedSidecar(options: {
   );
   const browserPip = new BrowserPipDriver();
   const skillCache = new SkillCacheEngine(options.skillStoragePath);
+  const steeringQueue = new SteerableTaskQueue();
+  const autonomousLoop = new AutonomousAgentLoop(
+    llm,
+    toolExecutor,
+    browserPip,
+    steeringQueue,
+  );
   const activeControllers = new Map<string, AbortController>();
 
   const server = http.createServer(async (req, res) => {
@@ -547,6 +560,84 @@ export async function startAuthenticatedSidecar(options: {
             error: err instanceof Error ? err.message : String(err),
           }),
         );
+      }
+      return;
+    }
+
+    if (req.method === "POST" && url === "/v1/agent/steer") {
+      try {
+        const parsed = SteerBodySchema.parse(await readJsonBody(req));
+        steeringQueue.enqueue({
+          disposition: parsed.disposition,
+          input: parsed.turn,
+        });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ queued: true, size: steeringQueue.size() }));
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: String(err) }));
+      }
+      return;
+    }
+
+    if (req.method === "POST" && url === "/v1/agent/run") {
+      let body: z.infer<typeof ChatRequestBodySchema>;
+      try {
+        body = ChatRequestBodySchema.parse(await readJsonBody(req));
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: err instanceof Error ? err.message : "Invalid agent run body",
+          }),
+        );
+        return;
+      }
+
+      const { turn, config, apiKey } = body;
+      const routeDecision = router.route(turn, config.executionMode);
+      const profile = config.modelRouting.simpleMode
+        ? config.modelRouting.defaultProfile
+        : (config.modelRouting.actionBrainProfile ??
+          config.modelRouting.defaultProfile);
+
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+
+      writeSseEvent(res, {
+        type: "route",
+        turnId: turn.turnId,
+        target: routeDecision.target,
+        reason: routeDecision.reason,
+        providerUsed: profile.providerId,
+        modelUsed: profile.model,
+      });
+
+      const controller = new AbortController();
+      activeControllers.set(turn.turnId, controller);
+
+      try {
+        await autonomousLoop.run({
+          turn,
+          config,
+          profile,
+          apiKey,
+          signal: controller.signal,
+          emit: (evt) => writeSseEvent(res, evt),
+        });
+        writeSseEvent(res, { type: "done", turnId: turn.turnId });
+      } catch (err) {
+        writeSseEvent(res, {
+          type: "error",
+          turnId: turn.turnId,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        activeControllers.delete(turn.turnId);
+        res.end();
       }
       return;
     }
