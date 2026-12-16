@@ -27,22 +27,6 @@ use security::kill_switch::KillSwitch;
 use security::session_token::generate_session_token;
 use sidecar::SidecarManager;
 
-const KNOWN_PROVIDERS: &[&str] = &[
-    "deepseek",
-    "qwen",
-    "glm",
-    "kimi",
-    "siliconflow",
-    "ollama",
-    "openai",
-    "anthropic",
-    "gemini",
-    "openrouter",
-    "custom_openai",
-    "voice_stt",
-    "voice_tts",
-];
-
 const ORB_POPOVER_EXTRA_H: f64 = 204.0;
 
 fn compute_orb_compact_dims(orb_size_px: u32) -> (f64, f64) {
@@ -553,17 +537,7 @@ fn delete_provider_secret(provider_id: String) -> Result<(), String> {
 
 #[tauri::command]
 fn list_configured_providers() -> Vec<String> {
-    let mut configured = Vec::new();
-    for id in KNOWN_PROVIDERS {
-        if *id == "ollama" {
-            configured.push((*id).to_string());
-            continue;
-        }
-        if matches!(security::secret_store::load_api_key(id), Ok(Some(_))) {
-            configured.push((*id).to_string());
-        }
-    }
-    configured
+    security::secret_store::list_configured_provider_ids()
 }
 
 #[derive(Debug, Serialize, Deserialize)]
