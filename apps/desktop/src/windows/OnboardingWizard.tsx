@@ -128,13 +128,10 @@ export function OnboardingWizard({
     <div className="onboarding-card">
       <div className="onboarding-header">
         <div>
-          <h3>欢迎使用 Mingor（明哥）· 3 步开箱引导</h3>
-          <p className="panel-desc" style={{ marginBottom: 0 }}>
-            当前进度：第 {step} / 3 步 · 全程零命令行，API Key 仅存于系统原生钥匙串
-          </p>
+          <h3>初始化引导 ({step}/3)</h3>
         </div>
         <button type="button" className="mini-btn" onClick={onSkip}>
-          跳过引导
+          跳过
         </button>
       </div>
 
@@ -142,34 +139,34 @@ export function OnboardingWizard({
         <div className="onboarding-body">
           <div className="perm-grid">
             <div className="perm-item">
-              <span>麦克风权限（实时语音与频谱）</span>
-              <strong className={bootstrap?.permissions.microphone ? "inline-ok" : "inline-err"}>
-                {bootstrap?.permissions.microphone ? "✓ 已就绪" : "按需授权"}
+              <span>麦克风</span>
+              <strong className={bootstrap?.permissions.microphone ? "inline-ok" : "hint-text"}>
+                {bootstrap?.permissions.microphone ? "已就绪" : "按需授权"}
               </strong>
             </div>
             <div className="perm-item">
-              <span>屏幕录制权限（本机视觉感知）</span>
+              <span>屏幕录制</span>
               <strong className={bootstrap?.permissions.screenRecording ? "inline-ok" : "hint-text"}>
-                {bootstrap?.permissions.screenRecording ? "✓ 已就绪" : "可选（未授权也能用小窗与对话）"}
+                {bootstrap?.permissions.screenRecording ? "已就绪" : "可选"}
               </strong>
             </div>
             <div className="perm-item">
-              <span>辅助功能权限（本机原生控件操控）</span>
+              <span>辅助功能</span>
               <strong className={bootstrap?.permissions.accessibility ? "inline-ok" : "hint-text"}>
-                {bootstrap?.permissions.accessibility ? "✓ 已就绪" : "可选（仅本机操控需要）"}
+                {bootstrap?.permissions.accessibility ? "已就绪" : "可选"}
               </strong>
             </div>
           </div>
           <div className="onboarding-footer">
-            <span className="hint-text">
-              平台：{bootstrap?.platformName ?? "..."} · 256-bit Sidecar 鉴权已激活
+            <span className="hint-text mono">
+              {bootstrap?.platformName ?? "desktop"} · 256-bit Auth
             </span>
             <button
               type="button"
               className="btn-primary"
               onClick={() => setStep(2)}
             >
-              下一步：选择自定义模型 →
+              下一步 →
             </button>
           </div>
         </div>
@@ -199,7 +196,7 @@ export function OnboardingWizard({
                 className="obs-input mono"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder={`粘贴 ${activePreset.name} API Key（直接加密存入系统钥匙串）...`}
+                placeholder={`输入 ${activePreset.name} API Key`}
               />
               <button
                 type="button"
@@ -207,13 +204,13 @@ export function OnboardingWizard({
                 disabled={testing}
                 onClick={() => void handleSaveAndTest()}
               >
-                {testing ? "测试中..." : "存入并测速"}
+                {testing ? "测试中..." : "保存并测试"}
               </button>
             </div>
           ) : (
             <div className="control-row" style={{ marginTop: 6 }}>
-              <span className="inline-ok">
-                ✓ 本地 Ollama 免 API Key，直接连接 {activePreset.defaultBaseUrl}
+              <span className="inline-ok mono">
+                免 Key · {activePreset.defaultBaseUrl}
               </span>
               <button
                 type="button"
@@ -221,7 +218,7 @@ export function OnboardingWizard({
                 disabled={testing}
                 onClick={() => void handleSaveAndTest()}
               >
-                {testing ? "检测中..." : "检测本地 Ollama"}
+                {testing ? "检测中..." : "检测连接"}
               </button>
             </div>
           )}
@@ -244,7 +241,7 @@ export function OnboardingWizard({
               className="btn-primary"
               onClick={() => setStep(3)}
             >
-              下一步：选择办公场景预设 →
+              下一步 →
             </button>
           </div>
         </div>
@@ -258,37 +255,31 @@ export function OnboardingWizard({
               className="exec-mode-card"
               onClick={() => void applyPersonaAndFinish("office_silent")}
             >
-              <span className="exec-mode-title">安静工位办公（极省钱）</span>
-              <span className="exec-mode-desc">
-                纯浮窗静音 · 按住说话 · 仅虚拟小窗不抢鼠标 · Eco 省钱挡
-              </span>
+              <span className="exec-mode-title">办公静音</span>
+              <span className="exec-mode-desc">浮窗静音 · 虚拟小窗 · Eco</span>
             </button>
             <button
               type="button"
               className="exec-mode-card selected"
               onClick={() => void applyPersonaAndFinish("balanced")}
             >
-              <span className="exec-mode-title">全能均衡（默认推荐）</span>
-              <span className="exec-mode-desc">
-                智能跟随输出 · 按住说话 · Agent 自动切换本机/小窗 · Balanced
-              </span>
+              <span className="exec-mode-title">全能均衡</span>
+              <span className="exec-mode-desc">智能跟随 · 自动切换 · Balanced</span>
             </button>
             <button
               type="button"
               className="exec-mode-card"
               onClick={() => void applyPersonaAndFinish("home_voice")}
             >
-              <span className="exec-mode-title">居家沉浸语音</span>
-              <span className="exec-mode-desc">
-                语音播报优先 · 自由连续对话与打断 · Agent 自动切换
-              </span>
+              <span className="exec-mode-title">沉浸语音</span>
+              <span className="exec-mode-desc">语音优先 · 全双工 · 自动切换</span>
             </button>
           </div>
           <div className="onboarding-footer">
             <button type="button" className="btn-secondary" onClick={() => setStep(2)}>
               ← 上一步
             </button>
-            <span className="hint-text">点击上方任意卡片立即完成配置</span>
+            <span className="hint-text">点击预设完成</span>
           </div>
         </div>
       )}

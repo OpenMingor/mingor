@@ -753,7 +753,7 @@ pre,
 
 .panel-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 12px;
@@ -761,10 +761,9 @@ pre,
 }
 
 .panel-header h2 {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.02em;
-  margin-bottom: 4px;
 }
 
 .panel-desc {

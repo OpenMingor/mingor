@@ -67,12 +67,12 @@ const PRIMARY_COMPANION_FORMS = [
 ] as const;
 
 const PREVIEW_MOODS: Array<{ id: OrbState; label: string }> = [
-  { id: "idle", label: "Idle" },
-  { id: "listening", label: "Listening" },
-  { id: "thinking", label: "Thinking" },
-  { id: "acting", label: "Acting" },
-  { id: "waiting_approval", label: "Approval" },
-  { id: "privacy_locked", label: "Sleep" },
+  { id: "idle", label: "待机" },
+  { id: "listening", label: "聆听" },
+  { id: "thinking", label: "思考" },
+  { id: "acting", label: "执行" },
+  { id: "waiting_approval", label: "审批" },
+  { id: "privacy_locked", label: "休眠" },
 ];
 
 export function SettingsWindow(): React.ReactElement {
@@ -165,7 +165,7 @@ export function SettingsWindow(): React.ReactElement {
           },
         },
       },
-      `已切换默认模型服务商：${preset.name}`,
+      `已切换：${preset.name}`,
     );
   };
 
@@ -175,14 +175,14 @@ export function SettingsWindow(): React.ReactElement {
     setApiKeyDraft("");
     const list = await listConfiguredProviders();
     setConfiguredKeys(list);
-    setStatusBanner(`已将 ${activePreset.name} API Key 安全加密存入系统钥匙串`);
+    setStatusBanner(`${activePreset.name} Key 已存入钥匙串`);
   };
 
   const handleDeleteKey = async () => {
     await deleteProviderSecret(activePreset.id);
     const list = await listConfiguredProviders();
     setConfiguredKeys(list);
-    setStatusBanner(`已从系统钥匙串移除 ${activePreset.name} API Key`);
+    setStatusBanner(`已移除 ${activePreset.name} Key`);
   };
 
   const handleTestConnection = async () => {
@@ -212,7 +212,7 @@ export function SettingsWindow(): React.ReactElement {
         ...config,
         costPolicy: createBudgetPolicyForPreset(preset),
       },
-      `Token 节流挡位已切换：${preset.toUpperCase()}`,
+      `预算挡位：${preset.toUpperCase()}`,
     );
   };
 
@@ -254,13 +254,12 @@ export function SettingsWindow(): React.ReactElement {
 
   return (
     <div className="settings-layout">
-      {/* Left Navigation Sidebar (Direction B: Obsidian Nebula) */}
       <aside className="settings-sidebar">
         <div className="brand-header">
           <BrandWispMark size={24} />
           <div>
             <div className="brand-title">Mingor</div>
-            <div className="brand-sub">OpenMingor · Apache-2.0</div>
+            <div className="brand-sub">OpenMingor</div>
           </div>
         </div>
 
@@ -285,7 +284,7 @@ export function SettingsWindow(): React.ReactElement {
             className="btn-secondary"
             onClick={() => setShowOnboarding(true)}
           >
-            重新运行 3 步引导
+            初始化引导
           </button>
           <div className="sidebar-version-row">
             <span>v0.1.0</span>
@@ -294,14 +293,13 @@ export function SettingsWindow(): React.ReactElement {
         </div>
       </aside>
 
-      {/* Main Content Canvas */}
       <main className="settings-content">
         {showOnboarding && (
           <OnboardingWizard
             config={config}
             onSkip={() => setShowOnboarding(false)}
             onComplete={async (updated) => {
-              await persistConfig(updated, "3 步开箱配置已完成，明哥已准备就绪！");
+              await persistConfig(updated, "初始化配置已保存");
               const list = await listConfiguredProviders();
               setConfiguredKeys(list);
               setShowOnboarding(false);
@@ -313,46 +311,39 @@ export function SettingsWindow(): React.ReactElement {
         {tab === "overview" && (
           <section className="panel">
             <div className="panel-header">
-              <div>
-                <h2>Overview · 系统总览</h2>
-                <p className="panel-desc">
-                  明哥当前运行状态、默认主角灵体与本地零信任安全护栏状态一目了然。
-                </p>
-              </div>
+              <h2>概览</h2>
               <span className="status-pill-badge">
                 <span className="status-dot" />
-                Sidecar 256-bit Auth
+                256-bit Auth
               </span>
             </div>
 
             <div className="overview-grid">
               <div className="metric-card">
-                <span className="metric-label">当前默认模型</span>
+                <span className="metric-label">当前模型</span>
                 <span className="metric-value">{activePreset.name}</span>
                 <span className="metric-sub">
                   {config.modelRouting.defaultProfile.model}
                 </span>
               </div>
               <div className="metric-card">
-                <span className="metric-label">主角灵体形态</span>
+                <span className="metric-label">灵体形象</span>
                 <span className="metric-value">
                   {activeThemeMeta?.chineseName ?? "云墨小幽灵"}
                 </span>
-                <span className="metric-sub">
-                  {activeThemeMeta?.name} · {config.outputMode}
-                </span>
+                <span className="metric-sub">{config.outputMode}</span>
               </div>
               <div className="metric-card">
-                <span className="metric-label">执行路由 & 节流挡</span>
+                <span className="metric-label">操控模式</span>
                 <span className="metric-value">
                   {config.executionMode === "auto"
-                    ? "Agent 自动切换"
+                    ? "自动切换"
                     : config.executionMode === "host_native"
-                      ? "仅本机原生"
-                      : "仅虚拟小窗"}
+                      ? "本机原生"
+                      : "虚拟小窗"}
                 </span>
                 <span className="metric-sub">
-                  {config.costPolicy.preset.toUpperCase()} · max{" "}
+                  {config.costPolicy.preset.toUpperCase()} ·{" "}
                   {(config.costPolicy.maxTokensPerTask / 1000).toFixed(0)}k tok
                 </span>
               </div>
@@ -361,12 +352,7 @@ export function SettingsWindow(): React.ReactElement {
             <div className="obs-card">
               <div className="control-list">
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">麦克风权限（原生 Rust 音频引擎）</span>
-                    <span className="control-sub">
-                      实时 3 频段频谱与低延迟语音转写，零 Python 依赖
-                    </span>
-                  </div>
+                  <span className="control-title">麦克风权限</span>
                   <span
                     className={
                       bootstrap?.permissions.microphone
@@ -374,16 +360,11 @@ export function SettingsWindow(): React.ReactElement {
                         : "hint-text mono"
                     }
                   >
-                    {bootstrap?.permissions.microphone ? "READY" : "ON DEMAND"}
+                    {bootstrap?.permissions.microphone ? "已就绪" : "按需授权"}
                   </span>
                 </div>
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">屏幕录制权限（本机视觉感知）</span>
-                    <span className="control-sub">
-                      仅在本机原生视觉模式按需截屏，敏感黑名单应用自动暂停
-                    </span>
-                  </div>
+                  <span className="control-title">屏幕录制权限</span>
                   <span
                     className={
                       bootstrap?.permissions.screenRecording
@@ -391,18 +372,11 @@ export function SettingsWindow(): React.ReactElement {
                         : "hint-text mono"
                     }
                   >
-                    {bootstrap?.permissions.screenRecording
-                      ? "GRANTED"
-                      : "OPTIONAL"}
+                    {bootstrap?.permissions.screenRecording ? "已授权" : "可选"}
                   </span>
                 </div>
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">辅助功能权限（原生 UI 控件操控）</span>
-                    <span className="control-sub">
-                      未授权时仍可正常使用语音对话与画中画虚拟浏览器小窗
-                    </span>
-                  </div>
+                  <span className="control-title">辅助功能权限</span>
                   <span
                     className={
                       bootstrap?.permissions.accessibility
@@ -410,7 +384,7 @@ export function SettingsWindow(): React.ReactElement {
                         : "hint-text mono"
                     }
                   >
-                    {bootstrap?.permissions.accessibility ? "GRANTED" : "OPTIONAL"}
+                    {bootstrap?.permissions.accessibility ? "已授权" : "可选"}
                   </span>
                 </div>
               </div>
@@ -418,19 +392,14 @@ export function SettingsWindow(): React.ReactElement {
           </section>
         )}
 
-        {/* 2. MODELS & CONTROL PLANE (Direction B Signature Screen) */}
+        {/* 2. MODELS & ROUTER */}
         {tab === "models" && (
           <section className="panel">
             <div className="panel-header">
-              <div>
-                <h2>Models &amp; Control Plane</h2>
-                <p className="panel-desc">
-                  自定义任意国内外大模型与本地 Ollama；所有 API Key 仅通过系统原生钥匙串加密存储。
-                </p>
-              </div>
+              <h2>模型与路由</h2>
               <span className="status-pill-badge">
                 <LockIcon size={11} />
-                BYOK · Local Keychain
+                Keychain
               </span>
             </div>
 
@@ -447,7 +416,7 @@ export function SettingsWindow(): React.ReactElement {
                   >
                     <div className="provider-tab-top">
                       <span>{p.name}</span>
-                      {configured && <span className="status-dot" title="已就绪" />}
+                      {configured && <span className="status-dot" title="已配置" />}
                     </div>
                     <div className="provider-meta-row">
                       <span className={`region-tag ${p.region}`}>
@@ -522,8 +491,8 @@ export function SettingsWindow(): React.ReactElement {
                       onChange={(e) => setApiKeyDraft(e.target.value)}
                       placeholder={
                         hasStoredKey
-                          ? "••••••••••••••••••••  (输入新 Key 覆盖钥匙串)"
-                          : `粘贴 ${activePreset.name} API Key...`
+                          ? "••••••••••••••••••••"
+                          : `输入 ${activePreset.name} API Key`
                       }
                     />
                     <button
@@ -531,7 +500,7 @@ export function SettingsWindow(): React.ReactElement {
                       className="btn-primary"
                       onClick={() => void handleSaveKey()}
                     >
-                      存入钥匙串
+                      保存
                     </button>
                     {hasStoredKey && (
                       <button
@@ -548,7 +517,7 @@ export function SettingsWindow(): React.ReactElement {
                       disabled={testing}
                       onClick={() => void handleTestConnection()}
                     >
-                      {testing ? "Testing..." : "Test"}
+                      {testing ? "测速中..." : "测试"}
                     </button>
                   </div>
                   <div
@@ -565,9 +534,7 @@ export function SettingsWindow(): React.ReactElement {
                       <span
                         className={`status-dot ${hasStoredKey ? "" : "amber"}`}
                       />
-                      {hasStoredKey
-                        ? "Encrypted in Keychain · 零明文落盘"
-                        : "尚未写入 API Key"}
+                      {hasStoredKey ? "已加密存入钥匙串" : "未配置"}
                     </span>
                     {testResult && (
                       <span
@@ -586,7 +553,7 @@ export function SettingsWindow(): React.ReactElement {
                 <div className="control-row">
                   <span className="keychain-status">
                     <span className="status-dot" />
-                    本地 Ollama 免 API Key，直接连接 {activePreset.defaultBaseUrl}
+                    免 Key · {activePreset.defaultBaseUrl}
                   </span>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     {testResult && (
@@ -606,7 +573,7 @@ export function SettingsWindow(): React.ReactElement {
                       disabled={testing}
                       onClick={() => void handleTestConnection()}
                     >
-                      {testing ? "Testing..." : "Test"}
+                      {testing ? "测速中..." : "测试"}
                     </button>
                   </div>
                 </div>
@@ -614,20 +581,13 @@ export function SettingsWindow(): React.ReactElement {
 
               <div className="control-list">
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">
-                      DecisionPlane Control Plane
-                    </span>
-                    <span className="control-sub">
-                      120ms 极速路由决策、防间接提示词注入防火墙与零/极低输出计费
-                    </span>
-                  </div>
+                  <span className="control-title">DecisionPlane 路由</span>
                   <div className="segmented-control">
                     {(
                       [
-                        ["auto_fallback", "Auto"],
+                        ["auto_fallback", "自动"],
                         ["gemini_decisions", "Gemini D2"],
-                        ["disabled", "Off"],
+                        ["disabled", "关闭"],
                       ] as Array<[DecisionPlaneMode, string]>
                     ).map(([mode, label]) => (
                       <button
@@ -643,7 +603,7 @@ export function SettingsWindow(): React.ReactElement {
                                 decisionPlaneMode: mode,
                               },
                             },
-                            `DecisionPlane 已切换为 ${label}`,
+                            `DecisionPlane：${label}`,
                           )
                         }
                       >
@@ -655,9 +615,9 @@ export function SettingsWindow(): React.ReactElement {
 
                 <div className="control-row">
                   <div className="control-label-col">
-                    <span className="control-title">Token Budget Preset</span>
+                    <span className="control-title">Token 预算</span>
                     <span className="control-sub mono">
-                      max {config.costPolicy.maxStepsPerTask} steps ·{" "}
+                      {config.costPolicy.maxStepsPerTask} steps ·{" "}
                       {(config.costPolicy.maxTokensPerTask / 1000).toFixed(0)}k
                       tok · {config.costPolicy.maxImageDimensionPx}px
                     </span>
@@ -684,7 +644,6 @@ export function SettingsWindow(): React.ReactElement {
               </div>
             </div>
 
-            {/* Embedded Action Audit Timeline (Direction B signature widget) */}
             <div className="obs-card compact">
               <div
                 style={{
@@ -693,22 +652,17 @@ export function SettingsWindow(): React.ReactElement {
                   justifyContent: "space-between",
                 }}
               >
-                <div>
-                  <div className="control-title">Action Audit Timeline</div>
-                  <div className="control-sub">Real-time activity log</div>
-                </div>
+                <span className="control-title">最近审计日志</span>
                 <button
                   type="button"
                   className="mini-btn"
                   onClick={() => setTab("security")}
                 >
-                  全部日志 →
+                  全部 →
                 </button>
               </div>
               {auditEntries.length === 0 ? (
-                <div className="hint-text mono">
-                  No recent events · 所有 Tier 0 路由、安全审批与拦截动作将实时记录于此
-                </div>
+                <div className="hint-text mono">暂无记录</div>
               ) : (
                 <div className="audit-timeline">
                   {auditEntries.slice(0, 4).map(renderAuditRow)}
@@ -722,42 +676,25 @@ export function SettingsWindow(): React.ReactElement {
         {tab === "execution" && (
           <section className="panel">
             <div className="panel-header">
-              <div>
-                <h2>Execution &amp; Virtual PiP</h2>
-                <p className="panel-desc">
-                  灵活控制电脑操控边界：支持 Agent 智能路由、纯本机操控或零打扰画中画虚拟小窗。
-                </p>
-              </div>
+              <h2>操控与小窗</h2>
               <button
                 type="button"
                 className="btn-secondary"
                 onClick={() => void openDesktopWindow("pip-stage")}
               >
                 <PipIcon size={13} />
-                打开虚拟小窗
+                打开小窗
               </button>
             </div>
 
             <div>
-              <div className="section-heading">Computer Control Mode</div>
+              <div className="section-heading">执行模式</div>
               <div className="exec-mode-grid">
                 {(
                   [
-                    [
-                      "auto",
-                      "Auto Smart Switch",
-                      "网页查资料自动走虚拟小窗，系统与本地软件自动走原生操控（支持 /host /virtual 单次覆盖）",
-                    ],
-                    [
-                      "host_native",
-                      "Host Native",
-                      "直接在你当前桌面操作本地原生软件，所有写/删动作均经三色护栏拦截与确认",
-                    ],
-                    [
-                      "virtual_stage",
-                      "Virtual Stage PiP",
-                      "全部浏览器与网页任务隔离在画中画小窗，绝不抢占你主屏鼠标与键盘焦点",
-                    ],
+                    ["auto", "自动切换", "智能分流本机与小窗"],
+                    ["host_native", "仅本机原生", "直接操控当前桌面"],
+                    ["virtual_stage", "仅虚拟小窗", "后台隔离，不抢鼠标"],
                   ] as Array<[ExecutionMode, string, string]>
                 ).map(([mode, title, desc]) => (
                   <button
@@ -767,7 +704,7 @@ export function SettingsWindow(): React.ReactElement {
                     onClick={() =>
                       void persistConfig(
                         { ...config, executionMode: mode },
-                        `电脑操控模式已切换：${title}`,
+                        `执行模式：${title}`,
                       )
                     }
                   >
@@ -781,12 +718,7 @@ export function SettingsWindow(): React.ReactElement {
             <div className="obs-card">
               <div className="control-list">
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">麦克风触发方式</span>
-                    <span className="control-sub">
-                      办公室默认按住说话实现零误触，居家或佩戴耳机可切为连续对话
-                    </span>
-                  </div>
+                  <span className="control-title">麦克风触发</span>
                   <div className="segmented-control">
                     {(
                       [
@@ -802,7 +734,7 @@ export function SettingsWindow(): React.ReactElement {
                         onClick={() =>
                           void persistConfig(
                             { ...config, micTriggerMode: id },
-                            `麦克风触发方式：${label}`,
+                            `麦克风：${label}`,
                           )
                         }
                       >
@@ -813,14 +745,9 @@ export function SettingsWindow(): React.ReactElement {
                 </div>
 
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">全局快捷键</span>
-                    <span className="control-sub">
-                      跨 macOS 与 Windows 原生注册，随时静默呼出或毫秒急停
-                    </span>
-                  </div>
+                  <span className="control-title">全局快捷键</span>
                   <div className="chip-wrap">
-                    <span className="kbd-chip">⌘⇧Space 指令窗</span>
+                    <span className="kbd-chip">⌘⇧Space 指令</span>
                     <span className="kbd-chip">⌥Space 语音</span>
                     <span className="kbd-chip">2×ESC 急停</span>
                   </div>
@@ -830,16 +757,11 @@ export function SettingsWindow(): React.ReactElement {
           </section>
         )}
 
-        {/* 4. VOICE & COMPANION (Direction B Companion Studio Screen) */}
+        {/* 4. VOICE & COMPANION */}
         {tab === "companion" && (
           <section className="panel">
             <div className="panel-header">
-              <div>
-                <h2>Voice &amp; Companion</h2>
-                <p className="panel-desc">
-                  定制 Mingor 3D 表情灵体主角形态、眼神追踪、声波律动与实时语音引擎。
-                </p>
-              </div>
+              <h2>语音与灵体</h2>
               <span className="status-pill-badge">
                 <span className="status-dot cyan" />
                 3D Sprite · &lt;1% CPU
@@ -847,7 +769,30 @@ export function SettingsWindow(): React.ReactElement {
             </div>
 
             <div>
-              <div className="section-heading">Companion Form</div>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  marginBottom: 8,
+                }}
+              >
+                <span className="section-heading" style={{ marginBottom: 0 }}>
+                  灵体形态
+                </span>
+                <button
+                  type="button"
+                  className={`mini-btn ${config.orbThemeId === "aurora-fluid" ? "active" : ""}`}
+                  onClick={() =>
+                    void persistConfig(
+                      { ...config, orbThemeId: "aurora-fluid" },
+                      "已切换：流动极光球",
+                    )
+                  }
+                >
+                  流动极光球 (WebGL2)
+                </button>
+              </div>
               <div className="companion-form-grid">
                 {PRIMARY_COMPANION_FORMS.map((formId) => {
                   const meta = themes.find((t) => t.id === formId);
@@ -861,7 +806,7 @@ export function SettingsWindow(): React.ReactElement {
                       onClick={() =>
                         void persistConfig(
                           { ...config, orbThemeId: formId },
-                          `已切换主角形象：${meta.chineseName}`,
+                          `已切换：${meta.chineseName}`,
                         )
                       }
                     >
@@ -871,49 +816,20 @@ export function SettingsWindow(): React.ReactElement {
                         size={74}
                         eyeTracking={false}
                       />
-                      <span className="companion-card-name">{meta.name}</span>
-                      <span className="companion-card-sub">
+                      <span className="companion-card-name">
                         {meta.chineseName}
                       </span>
+                      <span className="companion-card-sub">{meta.name}</span>
                     </button>
                   );
                 })}
-              </div>
-              <div
-                style={{
-                  marginTop: 8,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <span className="hint-text">
-                  同时内置 WebGL2 经典流动极光球皮肤，可随时切换
-                </span>
-                <button
-                  type="button"
-                  className={`mini-btn ${config.orbThemeId === "aurora-fluid" ? "active" : ""}`}
-                  onClick={() =>
-                    void persistConfig(
-                      { ...config, orbThemeId: "aurora-fluid" },
-                      "已切换为经典 WebGL2 流动极光球",
-                    )
-                  }
-                >
-                  Aurora Fluid (WebGL2)
-                </button>
               </div>
             </div>
 
             <div className="obs-card">
               <div className="control-list">
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">Eye Tracking · 眼神追随</span>
-                    <span className="control-sub">
-                      鼠标靠近桌面灵体时，3D 曲面双眼柔和跟随指针方向
-                    </span>
-                  </div>
+                  <span className="control-title">眼神追随</span>
                   <button
                     type="button"
                     role="switch"
@@ -928,21 +844,14 @@ export function SettingsWindow(): React.ReactElement {
                             eyeTracking: !behavior.eyeTracking,
                           },
                         },
-                        `眼神追随已${behavior.eyeTracking ? "关闭" : "开启"}`,
+                        `眼神追随：${behavior.eyeTracking ? "关" : "开"}`,
                       )
                     }
                   />
                 </div>
 
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">
-                      Audio Resonance · 声波律动
-                    </span>
-                    <span className="control-sub">
-                      灵体光晕、声波涟漪与微弹形变实时响应麦克风 3 频段频谱
-                    </span>
-                  </div>
+                  <span className="control-title">声波律动</span>
                   <button
                     type="button"
                     role="switch"
@@ -957,25 +866,20 @@ export function SettingsWindow(): React.ReactElement {
                             audioResonance: !behavior.audioResonance,
                           },
                         },
-                        `声波律动已${behavior.audioResonance ? "关闭" : "开启"}`,
+                        `声波律动：${behavior.audioResonance ? "关" : "开"}`,
                       )
                     }
                   />
                 </div>
 
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">Output Mode · 输出策略</span>
-                    <span className="control-sub">
-                      语音问语音答，打字问浮窗答；办公室可一键锁定纯浮窗静音
-                    </span>
-                  </div>
+                  <span className="control-title">输出模式</span>
                   <div className="segmented-control">
                     {(
                       [
-                        ["smart_follow", "Smart Follow"],
-                        ["voice_first", "Voice First"],
-                        ["silent_hud", "Silent HUD"],
+                        ["smart_follow", "智能跟随"],
+                        ["voice_first", "语音优先"],
+                        ["silent_hud", "纯浮窗静音"],
                       ] as Array<[OutputMode, string]>
                     ).map(([mode, label]) => (
                       <button
@@ -985,7 +889,7 @@ export function SettingsWindow(): React.ReactElement {
                         onClick={() =>
                           void persistConfig(
                             { ...config, outputMode: mode },
-                            `输出模式已切换：${label}`,
+                            `输出模式：${label}`,
                           )
                         }
                       >
@@ -996,12 +900,7 @@ export function SettingsWindow(): React.ReactElement {
                 </div>
 
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">Idle Sleep · 久置闭眼打盹</span>
-                    <span className="control-sub">
-                      闲置 5 分钟无操作后自动轻合双眼休眠，轻触立即唤醒
-                    </span>
-                  </div>
+                  <span className="control-title">久置闭眼打盹 (5m)</span>
                   <button
                     type="button"
                     role="switch"
@@ -1017,33 +916,26 @@ export function SettingsWindow(): React.ReactElement {
                               behavior.idleSleepMinutes > 0 ? 0 : 5,
                           },
                         },
-                        `久置自动打盹已${behavior.idleSleepMinutes > 0 ? "关闭" : "开启"}`,
+                        `久置打盹：${behavior.idleSleepMinutes > 0 ? "关" : "开"}`,
                       )
                     }
                   />
                 </div>
 
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">
-                      Barge-in Interruption · 毫秒级语音打断
-                    </span>
-                    <span className="control-sub">
-                      明哥播报时只要你开口说话立即截断当前朗读，实现自然对话
-                    </span>
-                  </div>
+                  <span className="control-title">语音打断 (Barge-in)</span>
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     <button
                       type="button"
                       className="btn-secondary"
                       onClick={() =>
                         previewPlayer.speakImmediate(
-                          "你好，我是明哥。云墨小幽灵与深空黑曜星云已准备就绪。",
+                          "你好，我是明哥。",
                           config.voiceEngine,
                         )
                       }
                     >
-                      试听播报
+                      试听
                     </button>
                     <button
                       type="button"
@@ -1059,7 +951,7 @@ export function SettingsWindow(): React.ReactElement {
                               enableBargeIn: !config.voiceEngine.enableBargeIn,
                             },
                           },
-                          `语音打断已${config.voiceEngine.enableBargeIn ? "关闭" : "开启"}`,
+                          `语音打断：${config.voiceEngine.enableBargeIn ? "关" : "开"}`,
                         )
                       }
                     />
@@ -1068,11 +960,8 @@ export function SettingsWindow(): React.ReactElement {
               </div>
             </div>
 
-            {/* Live Stage Preview (interactive 3D drag + 6-state tester) */}
             <div>
-              <div className="section-heading">
-                Live Stage Preview · 点击切换 6 态表情（可按住拖动旋转测试回弹）
-              </div>
+              <div className="section-heading">实时预览</div>
               <div className="live-stage-box">
                 <CompanionCanvas
                   themeId={config.orbThemeId}
@@ -1097,16 +986,10 @@ export function SettingsWindow(): React.ReactElement {
               </div>
             </div>
 
-            {/* STT / TTS Voice API Configuration */}
             <div className="obs-card">
               <div className="control-list">
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">语音识别引擎 (STT)</span>
-                    <span className="control-sub">
-                      零 Python 依赖，支持系统免配置或 OpenAI / 硅基流动 SenseVoice / Groq
-                    </span>
-                  </div>
+                  <span className="control-title">语音识别 (STT)</span>
                   <div className="segmented-control">
                     {(
                       [
@@ -1124,7 +1007,7 @@ export function SettingsWindow(): React.ReactElement {
                               ...config,
                               voiceEngine: { ...config.voiceEngine, sttMode: mode },
                             },
-                            `STT 引擎已切换：${label}`,
+                            `STT：${label}`,
                           )
                         }
                       >
@@ -1135,16 +1018,11 @@ export function SettingsWindow(): React.ReactElement {
                 </div>
 
                 <div className="control-row">
-                  <div className="control-label-col">
-                    <span className="control-title">语音播报引擎 (TTS)</span>
-                    <span className="control-sub">
-                      按标点流式切句播报，压低首字延迟
-                    </span>
-                  </div>
+                  <span className="control-title">语音播报 (TTS)</span>
                   <div className="segmented-control">
                     {(
                       [
-                        ["system_speech", "系统极速朗读"],
+                        ["system_speech", "系统朗读"],
                         ["openai_compatible", "OpenAI / CosyVoice"],
                       ] as Array<[TtsMode, string]>
                     ).map(([mode, label]) => (
@@ -1158,7 +1036,7 @@ export function SettingsWindow(): React.ReactElement {
                               ...config,
                               voiceEngine: { ...config.voiceEngine, ttsMode: mode },
                             },
-                            `TTS 引擎已切换：${label}`,
+                            `TTS：${label}`,
                           )
                         }
                       >
@@ -1193,7 +1071,7 @@ export function SettingsWindow(): React.ReactElement {
                               sttModel: "FunAudioLLM/SenseVoiceSmall",
                             },
                           },
-                          "已填入硅基流动 SenseVoiceSmall",
+                          "已填入 SenseVoice",
                         )
                       }
                     >
@@ -1212,11 +1090,11 @@ export function SettingsWindow(): React.ReactElement {
                               sttModel: "whisper-large-v3-turbo",
                             },
                           },
-                          "已填入 Groq Whisper Turbo",
+                          "已填入 Groq Whisper",
                         )
                       }
                     >
-                      Groq Whisper Turbo
+                      Groq Whisper
                     </button>
                     <button
                       type="button"
@@ -1276,8 +1154,8 @@ export function SettingsWindow(): React.ReactElement {
                       onChange={(e) => setVoiceSttKeyDraft(e.target.value)}
                       placeholder={
                         configuredKeys.includes("voice_stt")
-                          ? "专用 STT Key 已存入钥匙串（留空则自动复用默认模型 Key）"
-                          : "可选：专用 STT API Key（留空自动复用默认模型 Key）"
+                          ? "专用 STT Key 已配置"
+                          : "可选：专用 STT API Key"
                       }
                     />
                     <button
@@ -1291,10 +1169,10 @@ export function SettingsWindow(): React.ReactElement {
                         );
                         setVoiceSttKeyDraft("");
                         setConfiguredKeys(await listConfiguredProviders());
-                        setStatusBanner("已将专用 STT Key 加密存入系统钥匙串");
+                        setStatusBanner("STT Key 已存入钥匙串");
                       }}
                     >
-                      存入 STT Key
+                      保存
                     </button>
                   </div>
                 </div>
@@ -1307,32 +1185,27 @@ export function SettingsWindow(): React.ReactElement {
         {tab === "mcp_skills" && (
           <section className="panel">
             <div className="panel-header">
-              <div>
-                <h2>MCP &amp; Deterministic Skills</h2>
-                <p className="panel-desc">
-                  所有外部 MCP 返回内容自动包裹 &lt;untrusted_data&gt; 防提示词注入；高频流程可沉淀为 0-Token 确定性技能。
-                </p>
-              </div>
+              <h2>MCP 与技能</h2>
               <span className="status-pill-badge">
                 <span className="status-dot" />
-                Top-K Tool Pruning
+                Top-K Pruning
               </span>
             </div>
 
             <div className="obs-card">
-              <div className="control-title">挂载本地 MCP Server (stdio)</div>
+              <div className="control-title">MCP 服务 (stdio)</div>
               <div className="two-col-grid">
                 <input
                   className="obs-input"
                   value={mcpName}
                   onChange={(e) => setMcpName(e.target.value)}
-                  placeholder="名称（如 filesystem / github）"
+                  placeholder="名称 (如 filesystem)"
                 />
                 <input
                   className="obs-input mono"
                   value={mcpCommand}
                   onChange={(e) => setMcpCommand(e.target.value)}
-                  placeholder="命令（如 npx / uvx）"
+                  placeholder="命令 (如 npx)"
                 />
               </div>
               <div className="input-action-row">
@@ -1340,7 +1213,7 @@ export function SettingsWindow(): React.ReactElement {
                   className="obs-input mono"
                   value={mcpArgs}
                   onChange={(e) => setMcpArgs(e.target.value)}
-                  placeholder="参数（空格分隔）"
+                  placeholder="参数"
                 />
                 <button
                   type="button"
@@ -1360,11 +1233,11 @@ export function SettingsWindow(): React.ReactElement {
                     setMcpName("");
                     void persistConfig(
                       { ...config, mcpServers: [...config.mcpServers, server] },
-                      `已挂载 MCP Server：${cleanName}`,
+                      `已添加 MCP：${cleanName}`,
                     );
                   }}
                 >
-                  添加 MCP
+                  添加
                 </button>
               </div>
 
@@ -1383,7 +1256,7 @@ export function SettingsWindow(): React.ReactElement {
                               (x) => x.id !== s.id,
                             ),
                           },
-                          `已移除 MCP Server：${s.name}`,
+                          `已移除：${s.name}`,
                         )
                       }
                       title="点击移除"
@@ -1396,27 +1269,9 @@ export function SettingsWindow(): React.ReactElement {
             </div>
 
             <div className="obs-card">
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <div>
-                  <div className="control-title">
-                    Skill Caching · 0 Token 确定性回放
-                  </div>
-                  <div className="control-sub">
-                    在画中画虚拟小窗点击「存技能」即可将高频网页步骤沉淀于此
-                  </div>
-                </div>
-              </div>
-
+              <div className="control-title">技能缓存 (0-Token)</div>
               {skills.length === 0 ? (
-                <div className="hint-text mono">
-                  No cached skills yet · 在虚拟小窗打开常用站点点击「存技能」即可添加
-                </div>
+                <div className="hint-text mono">暂无已存技能</div>
               ) : (
                 <div className="audit-timeline">
                   {skills.map((sk) => (
@@ -1424,9 +1279,7 @@ export function SettingsWindow(): React.ReactElement {
                       <div className="audit-line-left">
                         <span className="status-dot" />
                         <span className="audit-tool">{sk.name}</span>
-                        <span className="audit-detail">
-                          {sk.description} · 回放 {sk.replayCount} 次
-                        </span>
+                        <span className="audit-detail">×{sk.replayCount}</span>
                       </div>
                       <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                         <button
@@ -1435,13 +1288,13 @@ export function SettingsWindow(): React.ReactElement {
                           onClick={() => {
                             void replaySkill(sk.id).then((rep) => {
                               setStatusBanner(
-                                `技能回放${rep.ok ? "成功" : "失败"}：${rep.stepsExecuted ?? 0} 步 · ${rep.tokensSpent ?? 0} tok`,
+                                `回放${rep.ok ? "成功" : "失败"} · ${rep.tokensSpent ?? 0} tok`,
                               );
                               void refreshAuditAndSkills();
                             });
                           }}
                         >
-                          0-Token 回放
+                          回放
                         </button>
                         <button
                           type="button"
@@ -1467,28 +1320,21 @@ export function SettingsWindow(): React.ReactElement {
         {tab === "security" && (
           <section className="panel">
             <div className="panel-header">
-              <div>
-                <h2>Security &amp; Audit</h2>
-                <p className="panel-desc">
-                  三色权限护栏、原始机械参数审批防伪机制与敏感应用隐私黑名单。
-                </p>
-              </div>
+              <h2>安全与审计</h2>
               <span className="status-pill-badge">
                 <span className="status-dot" />
-                Zero-Trust Guard Active
+                Zero-Trust
               </span>
             </div>
 
             <div className="obs-card">
-              <div className="control-title">
-                敏感应用隐私黑名单（切到前台自动闭眼暂停视觉采集）
-              </div>
+              <div className="control-title">隐私黑名单</div>
               <div className="input-action-row">
                 <input
                   className="obs-input"
                   value={newBlacklistApp}
                   onChange={(e) => setNewBlacklistApp(e.target.value)}
-                  placeholder="添加敏感应用名（如 WeChat / 招商银行 / Telegram）..."
+                  placeholder="应用名 (如 WeChat / 1Password)"
                 />
                 <button
                   type="button"
@@ -1505,7 +1351,7 @@ export function SettingsWindow(): React.ReactElement {
                           val,
                         ],
                       },
-                      `已将 ${val} 加入隐私黑名单`,
+                      `已加入黑名单：${val}`,
                     );
                   }}
                 >
@@ -1543,14 +1389,7 @@ export function SettingsWindow(): React.ReactElement {
                   gap: 8,
                 }}
               >
-                <div>
-                  <div className="control-title">
-                    Action Audit Timeline · 完整安全审计流
-                  </div>
-                  <div className="control-sub">
-                    绿点只读放行 · 黄点高危审批 · 红点规则拦截
-                  </div>
-                </div>
+                <span className="control-title">操作审计</span>
                 <div style={{ display: "flex", gap: 6 }}>
                   <button
                     type="button"
@@ -1561,12 +1400,10 @@ export function SettingsWindow(): React.ReactElement {
                         "fs.delete_file",
                         { path: "~/Documents/demo-safe-drill.txt" },
                       ).then(() => void refreshAuditAndSkills());
-                      setStatusBanner(
-                        "已触发安全审批演练，请查看桌面云墨小幽灵琥珀色确认卡片！",
-                      );
+                      setStatusBanner("已触发审批演练");
                     }}
                   >
-                    演练审批浮窗
+                    演练审批
                   </button>
                   <button
                     type="button"
@@ -1580,7 +1417,7 @@ export function SettingsWindow(): React.ReactElement {
                     className="btn-danger"
                     onClick={() => {
                       void clearAuditTimeline().then(() => setAuditEntries([]));
-                      setStatusBanner("已清空本地操作审计时间轴");
+                      setStatusBanner("已清空审计日志");
                     }}
                   >
                     清空
@@ -1589,9 +1426,7 @@ export function SettingsWindow(): React.ReactElement {
               </div>
 
               {auditEntries.length === 0 ? (
-                <div className="hint-text mono">
-                  No audit logs yet · 点击「演练审批浮窗」即可立即体验琥珀色高危参数确认流程
-                </div>
+                <div className="hint-text mono">暂无审计记录</div>
               ) : (
                 <div className="audit-timeline">
                   {auditEntries.map(renderAuditRow)}
