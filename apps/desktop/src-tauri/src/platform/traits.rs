@@ -1,0 +1,150 @@
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum PlatformError {
+    #[error("permission denied for {0}")]
+    PermissionDenied(String),
+    #[error("invalid normalized coordinate: ({0}, {1})")]
+    InvalidCoordinate(f64, f64),
+    #[error("input injection blocked by hardware kill switch")]
+    KillSwitchEngaged,
+    #[error("operation blocked: foreground app is privacy locked ({0})")]
+    PrivacyLocked(String),
+    #[error("platform error: {0}")]
+    Internal(String),
+}
+
+pub type PlatformResult<T> = Result<T, PlatformError>;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayNormalizedCoord {
+    pub display_id: String,
+    pub nx: f64,
+    pub ny: f64,
+}
+
+impl DisplayNormalizedCoord {
+    pub fn validate(&self) -> PlatformResult<()> {
+        if !(0.0..=1.0).contains(&self.nx) || !(0.0..=1.0).contains(&self.ny) {
+            return Err(PlatformError::InvalidCoordinate(self.nx, self.ny));
+        }
+        Ok(())
+    }
+
+    pub fn to_logical_pixels(
+        &self,
+        origin_x: f64,
+        origin_y: f64,
+        width: f64,
+        height: f64,
+    ) -> PlatformResult<(f64, f64)> {
+        self.validate()?;
+        Ok((origin_x + self.nx * width, origin_y + self.ny * height))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalWindowRef {
+    pub app_id: String,
+    pub app_name: String,
+    pub window_title: String,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForegroundAppInfo {
+    pub app_id: String,
+    pub app_name: String,
+    pub window_title: String,
+    pub is_mingor_self: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionStatus {
+    pub microphone: bool,
+    pub screen_recording: bool,
+    pub accessibility: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiTreeNode {
+    pub id: String,
+    pub role: String,
+    pub label: String,
+    pub bounds: DisplayNormalizedCoord,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiTreeSnapshot {
+    pub target_app: String,
+    pub nodes: Vec<UiTreeNode>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+pub trait FocusTracker: Send + Sync {
+    /// Returns the last active external application window (excluding Mingor itself).
+    fn get_last_external_target(&self) -> PlatformResult<ExternalWindowRef>;
+    fn record_external_target(&self, target: ExternalWindowRef) -> PlatformResult<()>;
+    fn restore_focus(&self, target: &ExternalWindowRef) -> PlatformResult<()>;
+}
+
+pub trait PrivacyMonitor: Send + Sync {
+    fn get_foreground_app(&self) -> PlatformResult<ForegroundAppInfo>;
+    fn is_privacy_locked(&self, blacklist: &[String]) -> PlatformResult<bool> {
+        let fg = self.get_foreground_app()?;
+        let lower_name = fg.app_name.to_lowercase();
+        let lower_id = fg.app_id.to_lowercase();
+        Ok(blacklist.iter().any(|rule| {
+            let r = rule.to_lowercase();
+            lower_name.contains(&r) || lower_id.contains(&r)
+        }))
+    }
+}
+
+pub trait PermissionManager: Send + Sync {
+    fn check_permissions(&self) -> PermissionStatus;
+}
+
+pub trait AccessibilityProvider: Send + Sync {
+    fn get_window_ui_tree(
+        &self,
+        target: &ExternalWindowRef,
+        max_depth: u8,
+    ) -> PlatformResult<UiTreeSnapshot>;
+}
+
+pub trait InputController: Send + Sync {
+    fn click(
+        &self,
+        coord: &DisplayNormalizedCoord,
+        button: MouseButton,
+        count: u8,
+    ) -> PlatformResult<()>;
+    fn type_text(&self, text: &str) -> PlatformResult<()>;
+}
+
+pub trait DesktopPlatform:
+    FocusTracker
+    + PrivacyMonitor
+    + PermissionManager
+    + AccessibilityProvider
+    + InputController
+    + Send
+    + Sync
+{
+    fn platform_name(&self) -> &'static str;
+}
