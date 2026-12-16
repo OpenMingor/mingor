@@ -5,10 +5,12 @@ import {
   createBudgetPolicyForPreset,
   createDefaultConfig,
   getProviderPreset,
+  type AuditEntry,
   type CostPreset,
   type DecisionPlaneMode,
   type ExecutionMode,
   type LlmProviderId,
+  type McpServerConfig,
   type MicTriggerMode,
   type MingorConfig,
   type OutputMode,
@@ -17,7 +19,10 @@ import {
 } from "@mingor/shared";
 import { StreamingSpeechPlayer } from "../voice/voiceEngine";
 import {
+  clearAuditTimeline,
   deleteProviderSecret,
+  executeGuardedTool,
+  getAuditTimeline,
   listConfiguredProviders,
   loadAppConfig,
   saveAppConfig,
@@ -26,7 +31,7 @@ import {
   type ConnectionTestResponse,
 } from "../bridge";
 
-type SettingsTab = "models" | "interaction" | "appearance";
+type SettingsTab = "models" | "interaction" | "appearance" | "mcp_audit";
 
 export function SettingsWindow(): React.ReactElement {
   const registry = useMemo(() => createDefaultOrbRegistry(), []);
@@ -42,12 +47,27 @@ export function SettingsWindow(): React.ReactElement {
     null,
   );
   const [newBlacklistApp, setNewBlacklistApp] = useState("");
+  const [mcpName, setMcpName] = useState("");
+  const [mcpCommand, setMcpCommand] = useState("npx");
+  const [mcpArgs, setMcpArgs] = useState("-y @modelcontextprotocol/server-filesystem");
+  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const previewPlayer = useMemo(() => new StreamingSpeechPlayer(), []);
 
   useEffect(() => {
     void loadAppConfig().then(setConfig).catch(() => {});
     void listConfiguredProviders().then(setConfiguredKeys).catch(() => {});
   }, []);
+
+  const refreshAudit = async () => {
+    const entries = await getAuditTimeline();
+    setAuditEntries(entries);
+  };
+
+  useEffect(() => {
+    if (tab === "mcp_audit") {
+      void refreshAudit().catch(() => {});
+    }
+  }, [tab]);
 
   const activePreset = getProviderPreset(
     config.modelRouting.defaultProfile.providerId,
@@ -144,6 +164,7 @@ export function SettingsWindow(): React.ReactElement {
               ["models", "模型与决策面 (BYOK)"],
               ["interaction", "操控与语音交互"],
               ["appearance", "极光球皮肤与成本隐私"],
+              ["mcp_audit", "MCP 工具与操作审计"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -612,6 +633,151 @@ export function SettingsWindow(): React.ReactElement {
                   ))}
                 </div>
               </div>
+            </div>
+          </section>
+        )}
+
+        {tab === "mcp_audit" && (
+          <section className="panel">
+            <h2>MCP 工具生态与安全操作审计时间轴</h2>
+            <p className="panel-desc">
+              所有外部 MCP 返回内容自动包裹 &lt;untrusted_data&gt; 防提示词注入；按需挂载 Top-K 相关工具防止 Token 膨胀。
+            </p>
+
+            <div className="form-card" style={{ marginBottom: 16 }}>
+              <div className="field-row">
+                <label>添加本地 MCP Server（stdio 协议）</label>
+                <div className="key-input-row">
+                  <input
+                    value={mcpName}
+                    onChange={(e) => setMcpName(e.target.value)}
+                    placeholder="名称（如 filesystem / github）"
+                  />
+                  <input
+                    value={mcpCommand}
+                    onChange={(e) => setMcpCommand(e.target.value)}
+                    placeholder="命令（如 npx / uvx）"
+                  />
+                </div>
+                <div className="key-input-row" style={{ marginTop: 6 }}>
+                  <input
+                    value={mcpArgs}
+                    onChange={(e) => setMcpArgs(e.target.value)}
+                    placeholder="参数（空格分隔）"
+                  />
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={() => {
+                      const cleanName = mcpName.trim();
+                      const cleanCmd = mcpCommand.trim();
+                      if (!cleanName || !cleanCmd) return;
+                      const server: McpServerConfig = {
+                        id: cleanName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-"),
+                        name: cleanName,
+                        transport: "stdio",
+                        enabled: true,
+                        command: cleanCmd,
+                        args: mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [],
+                      };
+                      setMcpName("");
+                      void persistConfig(
+                        {
+                          ...config,
+                          mcpServers: [...config.mcpServers, server],
+                        },
+                        `已添加 MCP Server：${cleanName}`,
+                      );
+                    }}
+                  >
+                    添加 MCP
+                  </button>
+                </div>
+              </div>
+
+              {config.mcpServers.length > 0 && (
+                <div className="option-row">
+                  {config.mcpServers.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className="option-btn active"
+                      onClick={() =>
+                        void persistConfig(
+                          {
+                            ...config,
+                            mcpServers: config.mcpServers.filter((x) => x.id !== s.id),
+                          },
+                          `已移除 MCP Server：${s.name}`,
+                        )
+                      }
+                      title="点击移除该 MCP Server"
+                    >
+                      {s.name} ({s.command}) ×
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="form-card">
+              <div className="test-row" style={{ justifyContent: "space-between" }}>
+                <strong>操作审计时间轴（Action Timeline）</strong>
+                <div className="option-row">
+                  <button
+                    type="button"
+                    className="option-btn"
+                    onClick={() => {
+                      void executeGuardedTool(
+                        `drill-${Date.now()}`,
+                        "fs.delete_file",
+                        { path: "~/Documents/demo-safe-drill.txt" },
+                      ).then(() => void refreshAudit());
+                      setStatusBanner("已触发安全审批演练，请查看悬浮球琥珀色确认卡片！");
+                    }}
+                  >
+                    演练审批浮窗
+                  </button>
+                  <button
+                    type="button"
+                    className="option-btn"
+                    onClick={() => void refreshAudit()}
+                  >
+                    刷新日志
+                  </button>
+                  <button
+                    type="button"
+                    className="danger-btn"
+                    onClick={() => {
+                      void clearAuditTimeline().then(() => setAuditEntries([]));
+                      setStatusBanner("已清空本地操作审计时间轴");
+                    }}
+                  >
+                    一键清空
+                  </button>
+                </div>
+              </div>
+
+              {auditEntries.length === 0 ? (
+                <div className="hint-text">暂无操作审计记录。所有 Tier 0、工具执行与审批决定都会记录于此。</div>
+              ) : (
+                <div className="audit-list">
+                  {auditEntries.map((entry) => (
+                    <div key={entry.id} className={`audit-item risk-${entry.riskLevel}`}>
+                      <div className="audit-top">
+                        <strong>{entry.toolName}</strong>
+                        <span>
+                          {entry.decision} ·{" "}
+                          {new Date(entry.timestamp).toLocaleTimeString("zh-CN", {
+                            hour12: false,
+                          })}
+                        </span>
+                      </div>
+                      <div className="audit-summary">{entry.resultSummary}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
         )}

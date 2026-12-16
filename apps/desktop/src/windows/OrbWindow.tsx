@@ -7,6 +7,7 @@ import {
   type OrbState,
 } from "@mingor/shared";
 import {
+  launchLocalApp,
   listenChatStream,
   listenConfigUpdated,
   listenHudNotice,
@@ -14,6 +15,7 @@ import {
   listenVoiceHotkey,
   loadAppConfig,
   openDesktopWindow,
+  resolveToolApproval,
   saveAppConfig,
   submitUserTurn,
   toggleCommandBar,
@@ -38,6 +40,12 @@ export function OrbWindow(): React.ReactElement {
   const [hudMeta, setHudMeta] = useState<string>("");
   const [hudPinned, setHudPinned] = useState(false);
   const [showHud, setShowHud] = useState(false);
+  const [pendingApproval, setPendingApproval] = useState<{
+    actionId: string;
+    toolName: string;
+    rawMechanicalParams: Record<string, string>;
+    summary: string;
+  } | null>(null);
 
   const orbHostRef = useRef<HTMLDivElement | null>(null);
   const pointerOffsetRef = useRef<[number, number]>([0, 0]);
@@ -129,6 +137,7 @@ export function OrbWindow(): React.ReactElement {
     void listenHudNotice((msg) => {
       ttsRef.current?.stop();
       micRef.current?.stop();
+      setPendingApproval(null);
       setHudText(msg);
       setHudMeta("系统安全通知");
       setShowHud(true);
@@ -158,7 +167,39 @@ export function OrbWindow(): React.ReactElement {
         (cfg.outputMode === "smart_follow" &&
           lastTurnChannelRef.current === "voice");
 
-      if (evt.type === "route") {
+      if (evt.type === "tier0_hit") {
+        setHudText("");
+        setHudMeta(`Tier 0 极速命中 (${evt.latencyMs}ms · 0 Token)`);
+        setShowHud(true);
+        if (evt.ruleId === "tier0.output.silent") {
+          ttsRef.current?.stop();
+          void saveAppConfig({ ...cfg, outputMode: "silent_hud" });
+        } else if (evt.ruleId === "tier0.output.smart_follow") {
+          void saveAppConfig({ ...cfg, outputMode: "smart_follow" });
+        } else if (evt.ruleId === "tier0.exec.virtual") {
+          void saveAppConfig({ ...cfg, executionMode: "virtual_stage" });
+        } else if (evt.ruleId === "tier0.exec.host") {
+          void saveAppConfig({ ...cfg, executionMode: "host_native" });
+        } else if (evt.ruleId === "tier0.exec.auto") {
+          void saveAppConfig({ ...cfg, executionMode: "auto" });
+        } else if (evt.ruleId === "tier0.app.open") {
+          const appName = evt.actionLabel.replace(/^启动本地应用\s*/, "").trim();
+          if (appName) void launchLocalApp(appName);
+        }
+      } else if (evt.type === "approval_required") {
+        setOrbState("waiting_approval");
+        setPendingApproval({
+          actionId: evt.actionId,
+          toolName: evt.toolName,
+          rawMechanicalParams: evt.rawMechanicalParams,
+          summary: evt.summary,
+        });
+      } else if (evt.type === "tool_result") {
+        setPendingApproval(null);
+        setHudMeta(`工具执行 ${evt.ok ? "成功" : "已拦截"} · ${evt.toolName}`);
+        setHudText(evt.summary);
+        setShowHud(true);
+      } else if (evt.type === "route") {
         ttsRef.current?.stop();
         setHudText("");
         setHudMeta(`${evt.providerUsed}/${evt.modelUsed} · ${evt.target}`);
@@ -264,9 +305,43 @@ export function OrbWindow(): React.ReactElement {
     setShowHud(true);
   };
 
+  const handleApprovalDecision = async (approved: boolean) => {
+    if (!pendingApproval) return;
+    const actionId = pendingApproval.actionId;
+    setPendingApproval(null);
+    await resolveToolApproval(actionId, approved);
+  };
+
   return (
     <div className="orb-window">
-      {showHud && (
+      {pendingApproval && (
+        <div className="approval-popover">
+          <div className="approval-title">
+            敏感动作审批（真实原始参数） · <code>{pendingApproval.toolName}</code>
+          </div>
+          <pre className="approval-params">
+            {JSON.stringify(pendingApproval.rawMechanicalParams, null, 2)}
+          </pre>
+          <div className="approval-actions">
+            <button
+              type="button"
+              className="dock-btn active"
+              onClick={() => void handleApprovalDecision(true)}
+            >
+              确认放行
+            </button>
+            <button
+              type="button"
+              className="dock-btn danger"
+              onClick={() => void handleApprovalDecision(false)}
+            >
+              拒绝拦截
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!pendingApproval && showHud && (
         <div className="floating-hud">
           <div className="floating-hud-header">
             <span className="hud-meta">{hudMeta || "Mingor · 明哥"}</span>

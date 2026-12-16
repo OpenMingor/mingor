@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   createDefaultConfig,
+  type AuditEntry,
   type ChatStreamEvent,
   type MingorConfig,
   type ModelProfile,
@@ -140,6 +141,39 @@ export async function listenVoiceHotkey(
   return listen<VoiceHotkeyPayload>("mingor://voice-hotkey", (e) =>
     cb(e.payload),
   );
+}
+
+export async function launchLocalApp(appName: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("launch_local_app", { appName });
+}
+
+export async function resolveToolApproval(
+  actionId: string,
+  approved: boolean,
+): Promise<boolean> {
+  if (!isTauriRuntime()) return true;
+  return invoke<boolean>("resolve_tool_approval", { actionId, approved });
+}
+
+export async function executeGuardedTool(
+  turnId: string,
+  toolName: string,
+  params: Record<string, unknown>,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("execute_guarded_tool", { turnId, toolName, params });
+}
+
+export async function getAuditTimeline(): Promise<AuditEntry[]> {
+  if (!isTauriRuntime()) return [];
+  const res = await invoke<{ entries?: AuditEntry[] }>("get_audit_timeline");
+  return res.entries ?? [];
+}
+
+export async function clearAuditTimeline(): Promise<boolean> {
+  if (!isTauriRuntime()) return true;
+  return invoke<boolean>("clear_audit_timeline");
 }
 
 export async function submitUserTurn(
