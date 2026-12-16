@@ -12,137 +12,479 @@ body,
   background: transparent;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   color: #f8fafc;
-  user-select: none;
   overflow: hidden;
 }
 
-.stage {
+.browser-preview-switcher {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  z-index: 999;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  font-size: 11px;
+}
+
+/* ============ 1. Orb Window ============ */
+.orb-window {
   width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-start;
-  padding: 16px;
-  gap: 12px;
-  background: radial-gradient(circle at 50% 24%, rgba(15, 23, 42, 0.72), rgba(2, 6, 23, 0.88));
-  border-radius: 24px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  backdrop-filter: blur(22px);
+  justify-content: flex-end;
+  padding: 12px;
+  gap: 8px;
+  user-select: none;
 }
 
-.drag-bar {
+.floating-hud {
   width: 100%;
+  max-height: 155px;
+  display: flex;
+  flex-direction: column;
+  background: rgba(10, 15, 30, 0.88);
+  border: 1px solid rgba(125, 211, 252, 0.28);
+  border-radius: 16px;
+  padding: 10px 12px;
+  backdrop-filter: blur(20px);
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.45);
+}
+
+.floating-hud-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
-  color: rgba(226, 232, 240, 0.85);
-  cursor: grab;
+  margin-bottom: 6px;
 }
 
-.badge {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  background: rgba(56, 189, 248, 0.16);
-  border: 1px solid rgba(56, 189, 248, 0.35);
+.hud-meta {
+  font-size: 10px;
   color: #7dd3fc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 185px;
 }
 
-.orb-shell {
-  width: 164px;
-  height: 164px;
-  position: relative;
-  cursor: pointer;
+.hud-actions {
+  display: flex;
+  gap: 4px;
 }
 
-.hud-bubble {
-  width: 100%;
-  background: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 14px;
-  padding: 10px 12px;
+.floating-hud-body {
   font-size: 12px;
   line-height: 1.5;
   color: #e2e8f0;
+  overflow-y: auto;
+  white-space: pre-wrap;
   user-select: text;
 }
 
-.command-box {
-  width: 100%;
+.orb-center-area {
+  width: 156px;
+  height: 156px;
   display: flex;
-  gap: 8px;
-  background: rgba(15, 23, 42, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 12px;
-  padding: 8px 10px;
+  align-items: center;
+  justify-content: center;
 }
 
-.command-input {
-  flex: 1;
-  background: transparent;
-  border: none;
-  outline: none;
-  color: #f8fafc;
-  font-size: 13px;
+.orb-canvas-host {
+  width: 156px;
+  height: 156px;
+  cursor: pointer;
 }
 
-.chip-row {
-  width: 100%;
+.orb-dock {
   display: flex;
-  flex-wrap: wrap;
   gap: 6px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  backdrop-filter: blur(18px);
 }
 
-.chip {
-  padding: 4px 9px;
-  border-radius: 8px;
-  font-size: 11px;
+.dock-btn,
+.mini-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
   border: 1px solid rgba(148, 163, 184, 0.25);
-  background: rgba(30, 41, 59, 0.65);
-  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.7);
+  color: #e2e8f0;
+  font-size: 11px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
-.chip.active {
-  border-color: rgba(56, 189, 248, 0.8);
+.dock-btn:hover,
+.mini-btn:hover {
+  border-color: rgba(125, 211, 252, 0.65);
+}
+
+.dock-btn.active,
+.mini-btn.active {
+  background: rgba(14, 165, 233, 0.28);
+  border-color: rgba(56, 189, 248, 0.85);
+  color: #f0f9ff;
+}
+
+.dock-btn.danger {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(248, 113, 113, 0.6);
+  color: #fecaca;
+}
+
+/* ============ 2. Silent Command Bar Window ============ */
+.command-bar-shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: rgba(10, 15, 30, 0.92);
+  border: 1px solid rgba(125, 211, 252, 0.32);
+  border-radius: 20px;
+  backdrop-filter: blur(26px);
+}
+
+.command-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: grab;
+}
+
+.cmd-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #bae6fd;
+}
+
+.cmd-mode-pills {
+  display: flex;
+  gap: 6px;
+}
+
+.cmd-textarea {
+  flex: 1;
+  width: 100%;
+  resize: none;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 12px;
+  padding: 10px 12px;
+  color: #f8fafc;
+  font-size: 14px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.cmd-textarea:focus {
+  border-color: rgba(56, 189, 248, 0.75);
+}
+
+.attachment-strip {
+  display: flex;
+  gap: 8px;
+}
+
+.attachment-chip {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+}
+
+.attachment-chip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.remove-att {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(15, 23, 42, 0.85);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.command-bar-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.hint-text {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+/* ============ 3. Settings Window ============ */
+.settings-layout {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  background: #0b1120;
+  color: #f8fafc;
+}
+
+.settings-sidebar {
+  display: flex;
+  flex-direction: column;
+  padding: 20px 14px;
+  border-right: 1px solid rgba(148, 163, 184, 0.16);
+  background: #0f172a;
+  gap: 18px;
+}
+
+.brand-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #67e8f9, #3b82f6 55%, #7c3aed);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.6);
+}
+
+.brand-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.brand-sub {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nav-item {
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.nav-item.active {
+  background: rgba(14, 165, 233, 0.18);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #f0f9ff;
+}
+
+.sidebar-toast {
+  margin-top: auto;
+  padding: 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: #a7f3d0;
+}
+
+.settings-content {
+  padding: 24px 28px;
+  overflow-y: auto;
+}
+
+.panel h2 {
+  font-size: 18px;
+  margin-bottom: 6px;
+}
+
+.panel-desc {
+  font-size: 12px;
+  color: #94a3b8;
+  margin-bottom: 16px;
+}
+
+.provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.provider-card {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.provider-card.selected {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.16);
+}
+
+.provider-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.region-tag {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+
+.region-tag.domestic {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.region-tag.local {
+  background: rgba(168, 85, 247, 0.22);
+  color: #d8b4fe;
+}
+
+.region-tag.global {
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+
+.provider-desc {
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.key-ready {
+  font-size: 10px;
+  color: #34d399;
+}
+
+.form-card {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field-row label {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.field-row input {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #0b1120;
+  color: #f8fafc;
+  font-size: 13px;
+  outline: none;
+}
+
+.field-row input:focus {
+  border-color: #38bdf8;
+}
+
+.key-input-row,
+.option-row,
+.test-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.key-input-row input {
+  flex: 1;
+  min-width: 220px;
+}
+
+.option-btn {
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: rgba(30, 41, 59, 0.65);
+  color: #cbd5e1;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.option-btn.active {
+  border-color: #38bdf8;
   background: rgba(14, 165, 233, 0.24);
   color: #f0f9ff;
 }
 
-.chip.danger {
-  border-color: rgba(248, 113, 113, 0.65);
+.primary-btn {
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, 0.7);
+  background: rgba(14, 165, 233, 0.28);
+  color: #f0f9ff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.danger-btn {
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(248, 113, 113, 0.6);
   background: rgba(239, 68, 68, 0.2);
   color: #fecaca;
+  font-size: 12px;
+  cursor: pointer;
 }
 
-.section-label {
-  width: 100%;
-  font-size: 11px;
-  color: #94a3b8;
-  display: flex;
-  justify-content: space-between;
+.inline-ok {
+  font-size: 12px;
+  color: #34d399;
 }
 
-.approval-card {
-  width: 100%;
-  border-radius: 12px;
-  padding: 10px 12px;
-  background: rgba(120, 53, 15, 0.35);
-  border: 1px solid rgba(245, 158, 11, 0.65);
-  font-size: 11px;
-  color: #fef3c7;
-}
-
-.approval-card pre {
-  margin-top: 6px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: rgba(2, 6, 23, 0.65);
-  color: #fde68a;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  overflow-x: auto;
-  user-select: text;
+.inline-err {
+  font-size: 12px;
+  color: #f87171;
 }
