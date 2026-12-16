@@ -3,6 +3,7 @@ import type { ExecutionMode, UserTurnInput } from "@mingor/shared";
 export * from "./tier0.js";
 export * from "./mcp.js";
 export * from "./builtinTools.js";
+export * from "./browserPip.js";
 
 export type RouteTarget = "direct_chat" | "host_native" | "virtual_browser";
 
