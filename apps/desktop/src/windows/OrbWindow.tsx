@@ -119,6 +119,8 @@ export function OrbWindow(): React.ReactElement {
   const canvasSize = Math.round(
     Math.max(112, Math.min(268, orbSizePx * 2.1)),
   );
+  const canvasSizeRef = useRef<number>(canvasSize);
+  canvasSizeRef.current = canvasSize;
 
   const orbStateRef = useRef<OrbState>(orbState);
   orbStateRef.current = orbState;
@@ -493,6 +495,16 @@ export function OrbWindow(): React.ReactElement {
         bands = [amp, amp * 0.72, amp * 0.52];
       }
 
+      // Self-heal if host container ever loses its mounted canvas
+      if (host.childElementCount === 0) {
+        const curSize = canvasSizeRef.current;
+        theme.mount(host, {
+          eyeTracking: cfg.companionBehavior?.eyeTracking ?? true,
+          audioResonance: cfg.companionBehavior?.audioResonance ?? true,
+        });
+        theme.resize(curSize, curSize, window.devicePixelRatio || 1);
+      }
+
       theme.update({
         timestamp: ts,
         state,
@@ -515,7 +527,7 @@ export function OrbWindow(): React.ReactElement {
       theme.unmount();
       themeInstanceRef.current = null;
     };
-  }, [config.orbThemeId, config.companionBehavior, registry]);
+  }, [config.orbThemeId, registry]);
 
   // Smoothly resize the active canvas buffer whenever Floating Size changes
   useEffect(() => {
@@ -817,17 +829,8 @@ export function OrbWindow(): React.ReactElement {
 
   return (
     <div className={windowClass}>
-      {popoverPlacement === "above" ? (
-        <>
-          {overlayPanel}
-          {companionStage}
-        </>
-      ) : (
-        <>
-          {companionStage}
-          {overlayPanel}
-        </>
-      )}
+      {companionStage}
+      {overlayPanel}
 
       {contextMenu && (
         <div

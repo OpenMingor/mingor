@@ -110,11 +110,13 @@ pre,
 }
 
 .orb-window.expanded-above {
-  justify-content: flex-end;
+  flex-direction: column-reverse;
+  justify-content: flex-start;
   padding: 10px 12px 8px;
 }
 
 .orb-window.expanded-below {
+  flex-direction: column;
   justify-content: flex-start;
   padding: 8px 12px 10px;
 }

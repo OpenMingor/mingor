@@ -36,7 +36,12 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 function clamp(v: number, min: number, max: number): number {
+  if (!Number.isFinite(v)) return min;
   return Math.max(min, Math.min(max, v));
+}
+
+function finiteOr(v: number | undefined, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
 }
 
 function lerpRgb(a: Rgb, b: Rgb, t: number): Rgb {
@@ -426,9 +431,19 @@ export class ExpressiveCompanionTheme implements OrbThemePlugin {
     );
     this.sleepBlend = lerp(this.sleepBlend, effectiveSleep ? 1 : 0, blendSpeed);
 
-    // Smooth audio energy
-    const rawAmp = audioResonanceEnabled ? signal.audioAmplitude : 0.05;
-    this.smoothAmp = lerp(this.smoothAmp, rawAmp, Math.min(1, dt * 14));
+    // Smooth audio energy (sanitized against NaN/Infinity from audio pipelines)
+    const safeAmp = clamp(finiteOr(signal.audioAmplitude, 0.05), 0, 1);
+    const safeBands: [number, number, number] = [
+      clamp(finiteOr(signal.bands?.[0], safeAmp), 0, 1),
+      clamp(finiteOr(signal.bands?.[1], safeAmp), 0, 1),
+      clamp(finiteOr(signal.bands?.[2], safeAmp), 0, 1),
+    ];
+    const rawAmp = audioResonanceEnabled ? safeAmp : 0.05;
+    this.smoothAmp = lerp(
+      finiteOr(this.smoothAmp, 0.06),
+      rawAmp,
+      Math.min(1, dt * 14),
+    );
 
     // Autonomous gaze wandering during idle/listening when pointer is neutral
     if (ts >= this.nextDriftAt) {
@@ -562,7 +577,7 @@ export class ExpressiveCompanionTheme implements OrbThemePlugin {
     this.drawAmbientAura(ctx, cx, cy, scaleUnit, audioPulse);
 
     if (this.listeningBlend > 0.02) {
-      this.drawListeningWaves(ctx, cx, cy, scaleUnit, ts, signal.bands);
+      this.drawListeningWaves(ctx, cx, cy, scaleUnit, ts, safeBands);
     }
 
     if (this.approvalBlend > 0.02) {
@@ -670,9 +685,9 @@ export class ExpressiveCompanionTheme implements OrbThemePlugin {
     const b = this.listeningBlend;
     const isWisp = this.meta.bodyShape === "wisp";
     for (let i = 0; i < 3; i++) {
-      const bandVal = bands[i] ?? this.smoothAmp;
-      const phase = ((ts * 0.0014 + i * 0.33) % 1);
-      const rad = r * (1.08 + phase * 0.48 + bandVal * 0.14);
+      const bandVal = clamp(finiteOr(bands[i], this.smoothAmp), 0, 1);
+      const phase = (((ts * 0.0014 + i * 0.33) % 1) + 1) % 1;
+      const rad = Math.max(1, r * (1.08 + phase * 0.48 + bandVal * 0.14));
       const alpha = (1 - phase) * (0.48 + bandVal * 0.35) * b;
 
       ctx.strokeStyle = rgba(this.palette.rim, alpha);
