@@ -5,6 +5,7 @@ import {
   createBudgetPolicyForPreset,
   createDefaultConfig,
   getProviderPreset,
+  type AppLanguage,
   type AuditEntry,
   type CostPreset,
   type DecisionPlaneMode,
@@ -31,6 +32,7 @@ import {
   ShieldAuditIcon,
   VoiceWaveIcon,
 } from "../components/Icons";
+import { getMessages, resolveLocale } from "../i18n";
 import { StreamingSpeechPlayer } from "../voice/voiceEngine";
 import { OnboardingWizard } from "./OnboardingWizard";
 import {
@@ -67,13 +69,13 @@ const PRIMARY_COMPANION_FORMS = [
   "minimal-halo",
 ] as const;
 
-const PREVIEW_MOODS: Array<{ id: OrbState; label: string }> = [
-  { id: "idle", label: "待机" },
-  { id: "listening", label: "聆听" },
-  { id: "thinking", label: "思考" },
-  { id: "acting", label: "执行" },
-  { id: "waiting_approval", label: "审批" },
-  { id: "privacy_locked", label: "休眠" },
+const PREVIEW_MOOD_IDS: OrbState[] = [
+  "idle",
+  "listening",
+  "thinking",
+  "acting",
+  "waiting_approval",
+  "privacy_locked",
 ];
 
 export function SettingsWindow(): React.ReactElement {
@@ -102,6 +104,9 @@ export function SettingsWindow(): React.ReactElement {
   const [skills, setSkills] = useState<MingorSkill[]>([]);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const previewPlayer = useMemo(() => new StreamingSpeechPlayer(), []);
+
+  const locale = resolveLocale(config.language);
+  const msg = useMemo(() => getMessages(config.language), [config.language]);
 
   const refreshAuditAndSkills = async () => {
     const [entries, savedSkills] = await Promise.all([
@@ -135,6 +140,10 @@ export function SettingsWindow(): React.ReactElement {
   const activePreset = getProviderPreset(
     config.modelRouting.defaultProfile.providerId,
   );
+  const activeProviderDisplayName =
+    activePreset.id === "custom_openai"
+      ? msg.models.customName
+      : activePreset.name;
   const hasStoredKey = configuredKeys.includes(activePreset.id);
   const activeThemeMeta =
     themes.find((t) => t.id === config.orbThemeId) ?? themes[0];
@@ -165,12 +174,13 @@ export function SettingsWindow(): React.ReactElement {
             baseUrl: preset.defaultBaseUrl,
             protocol:
               providerId === "custom_openai"
-                ? (config.modelRouting.defaultProfile.protocol ?? "openai_compatible")
+                ? (config.modelRouting.defaultProfile.protocol ??
+                  "openai_compatible")
                 : undefined,
           },
         },
       },
-      `已切换：${preset.name}`,
+      providerId === "custom_openai" ? msg.models.customName : preset.name,
     );
   };
 
@@ -180,14 +190,14 @@ export function SettingsWindow(): React.ReactElement {
     setApiKeyDraft("");
     const list = await listConfiguredProviders();
     setConfiguredKeys(list);
-    setStatusBanner(`${activePreset.name} Key 已存入钥匙串`);
+    setStatusBanner(`${activeProviderDisplayName} · ${msg.models.keychainSaved}`);
   };
 
   const handleDeleteKey = async () => {
     await deleteProviderSecret(activePreset.id);
     const list = await listConfiguredProviders();
     setConfiguredKeys(list);
-    setStatusBanner(`已移除 ${activePreset.name} Key`);
+    setStatusBanner(`${activeProviderDisplayName} · ${msg.models.clear}`);
   };
 
   const handleTestConnection = async () => {
@@ -220,7 +230,7 @@ export function SettingsWindow(): React.ReactElement {
         ...config,
         costPolicy: createBudgetPolicyForPreset(preset),
       },
-      `预算挡位：${preset.toUpperCase()}`,
+      preset.toUpperCase(),
     );
   };
 
@@ -229,12 +239,12 @@ export function SettingsWindow(): React.ReactElement {
     label: string;
     icon: React.ReactElement;
   }> = [
-    { id: "overview", label: "概览", icon: <HomeOverviewIcon size={14} /> },
-    { id: "models", label: "模型与路由", icon: <RouterGridIcon size={14} /> },
-    { id: "execution", label: "操控与小窗", icon: <PipIcon size={14} /> },
-    { id: "companion", label: "语音与灵体", icon: <VoiceWaveIcon size={14} /> },
-    { id: "mcp_skills", label: "MCP 与技能", icon: <PuzzleSkillsIcon size={14} /> },
-    { id: "security", label: "安全与审计", icon: <ShieldAuditIcon size={14} /> },
+    { id: "overview", label: msg.nav.overview, icon: <HomeOverviewIcon size={14} /> },
+    { id: "models", label: msg.nav.models, icon: <RouterGridIcon size={14} /> },
+    { id: "execution", label: msg.nav.execution, icon: <PipIcon size={14} /> },
+    { id: "companion", label: msg.nav.companion, icon: <VoiceWaveIcon size={14} /> },
+    { id: "mcp_skills", label: msg.nav.mcpSkills, icon: <PuzzleSkillsIcon size={14} /> },
+    { id: "security", label: msg.nav.security, icon: <ShieldAuditIcon size={14} /> },
   ];
 
   const renderAuditRow = (entry: AuditEntry) => {
@@ -244,7 +254,7 @@ export function SettingsWindow(): React.ReactElement {
         : entry.riskLevel === "mutating"
           ? "amber"
           : "danger";
-    const timeStr = new Date(entry.timestamp).toLocaleTimeString("zh-CN", {
+    const timeStr = new Date(entry.timestamp).toLocaleTimeString(locale, {
       hour12: false,
     });
     return (
@@ -260,6 +270,13 @@ export function SettingsWindow(): React.ReactElement {
     );
   };
 
+  const langOptions: Array<[AppLanguage, string]> = [
+    ["auto", msg.overview.langAuto],
+    ["zh-CN", "简体中文"],
+    ["en-US", "English"],
+    ["ja-JP", "日本語"],
+  ];
+
   return (
     <div className="settings-layout">
       <aside className="settings-sidebar">
@@ -271,7 +288,7 @@ export function SettingsWindow(): React.ReactElement {
           </div>
         </div>
 
-        <nav className="settings-nav" aria-label="设置分区">
+        <nav className="settings-nav" aria-label="Settings">
           {navItems.map((item) => (
             <button
               key={item.id}
@@ -292,7 +309,7 @@ export function SettingsWindow(): React.ReactElement {
             className="btn-secondary"
             onClick={() => setShowOnboarding(true)}
           >
-            初始化引导
+            {msg.nav.onboardingBtn}
           </button>
           <div className="sidebar-version-row">
             <span>v0.1.0</span>
@@ -307,7 +324,7 @@ export function SettingsWindow(): React.ReactElement {
             config={config}
             onSkip={() => setShowOnboarding(false)}
             onComplete={async (updated) => {
-              await persistConfig(updated, "初始化配置已保存");
+              await persistConfig(updated, "OK");
               const list = await listConfiguredProviders();
               setConfiguredKeys(list);
               setShowOnboarding(false);
@@ -315,11 +332,11 @@ export function SettingsWindow(): React.ReactElement {
           />
         )}
 
-        {/* 1. OVERVIEW */}
+        {/* 1. OVERVIEW + LANGUAGE */}
         {tab === "overview" && (
           <section className="panel">
             <div className="panel-header">
-              <h2>概览</h2>
+              <h2>{msg.overview.title}</h2>
               <span className="status-pill-badge">
                 <span className="status-dot" />
                 256-bit Auth
@@ -328,27 +345,29 @@ export function SettingsWindow(): React.ReactElement {
 
             <div className="overview-grid">
               <div className="metric-card">
-                <span className="metric-label">当前模型</span>
-                <span className="metric-value">{activePreset.name}</span>
+                <span className="metric-label">{msg.overview.currentModel}</span>
+                <span className="metric-value">{activeProviderDisplayName}</span>
                 <span className="metric-sub">
                   {config.modelRouting.defaultProfile.model}
                 </span>
               </div>
               <div className="metric-card">
-                <span className="metric-label">灵体形象</span>
+                <span className="metric-label">{msg.overview.companionForm}</span>
                 <span className="metric-value">
-                  {activeThemeMeta?.chineseName ?? "云墨小幽灵"}
+                  {locale === "zh-CN"
+                    ? (activeThemeMeta?.chineseName ?? "云墨小幽灵")
+                    : (activeThemeMeta?.name ?? "Mist Wisp")}
                 </span>
                 <span className="metric-sub">{config.outputMode}</span>
               </div>
               <div className="metric-card">
-                <span className="metric-label">操控模式</span>
+                <span className="metric-label">{msg.overview.controlMode}</span>
                 <span className="metric-value">
                   {config.executionMode === "auto"
-                    ? "自动切换"
+                    ? msg.execution.autoTitle
                     : config.executionMode === "host_native"
-                      ? "本机原生"
-                      : "虚拟小窗"}
+                      ? msg.execution.hostTitle
+                      : msg.execution.virtualTitle}
                 </span>
                 <span className="metric-sub">
                   {config.costPolicy.preset.toUpperCase()} ·{" "}
@@ -360,7 +379,27 @@ export function SettingsWindow(): React.ReactElement {
             <div className="obs-card">
               <div className="control-list">
                 <div className="control-row">
-                  <span className="control-title">麦克风权限</span>
+                  <span className="control-title">{msg.overview.language}</span>
+                  <div className="segmented-control">
+                    {langOptions.map(([langId, label]) => (
+                      <button
+                        key={langId}
+                        type="button"
+                        className={`seg-btn ${(config.language ?? "auto") === langId ? "active" : ""}`}
+                        onClick={() =>
+                          void persistConfig(
+                            { ...config, language: langId },
+                            label,
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="control-row">
+                  <span className="control-title">{msg.overview.micPerm}</span>
                   <span
                     className={
                       bootstrap?.permissions.microphone
@@ -368,11 +407,13 @@ export function SettingsWindow(): React.ReactElement {
                         : "hint-text mono"
                     }
                   >
-                    {bootstrap?.permissions.microphone ? "已就绪" : "按需授权"}
+                    {bootstrap?.permissions.microphone
+                      ? msg.overview.ready
+                      : msg.overview.onDemand}
                   </span>
                 </div>
                 <div className="control-row">
-                  <span className="control-title">屏幕录制权限</span>
+                  <span className="control-title">{msg.overview.screenPerm}</span>
                   <span
                     className={
                       bootstrap?.permissions.screenRecording
@@ -380,11 +421,13 @@ export function SettingsWindow(): React.ReactElement {
                         : "hint-text mono"
                     }
                   >
-                    {bootstrap?.permissions.screenRecording ? "已授权" : "可选"}
+                    {bootstrap?.permissions.screenRecording
+                      ? msg.overview.granted
+                      : msg.overview.optional}
                   </span>
                 </div>
                 <div className="control-row">
-                  <span className="control-title">辅助功能权限</span>
+                  <span className="control-title">{msg.overview.accessPerm}</span>
                   <span
                     className={
                       bootstrap?.permissions.accessibility
@@ -392,7 +435,9 @@ export function SettingsWindow(): React.ReactElement {
                         : "hint-text mono"
                     }
                   >
-                    {bootstrap?.permissions.accessibility ? "已授权" : "可选"}
+                    {bootstrap?.permissions.accessibility
+                      ? msg.overview.granted
+                      : msg.overview.optional}
                   </span>
                 </div>
               </div>
@@ -404,7 +449,7 @@ export function SettingsWindow(): React.ReactElement {
         {tab === "models" && (
           <section className="panel">
             <div className="panel-header">
-              <h2>模型与路由</h2>
+              <h2>{msg.models.title}</h2>
               <span className="status-pill-badge">
                 <LockIcon size={11} />
                 Keychain
@@ -415,6 +460,8 @@ export function SettingsWindow(): React.ReactElement {
               {PROVIDER_PRESETS.map((p) => {
                 const selected = p.id === activePreset.id;
                 const configured = configuredKeys.includes(p.id);
+                const displayName =
+                  p.id === "custom_openai" ? msg.models.customName : p.name;
                 return (
                   <button
                     key={p.id}
@@ -423,18 +470,18 @@ export function SettingsWindow(): React.ReactElement {
                     onClick={() => void handleSelectProvider(p.id)}
                   >
                     <div className="provider-tab-top">
-                      <span>{p.name}</span>
-                      {configured && <span className="status-dot" title="已配置" />}
+                      <span>{displayName}</span>
+                      {configured && <span className="status-dot" />}
                     </div>
                     <div className="provider-meta-row">
                       <span className={`region-tag ${p.region}`}>
                         {p.id === "custom_openai"
-                          ? "自配"
+                          ? msg.models.regionCustom
                           : p.region === "domestic"
-                            ? "国内"
+                            ? msg.models.regionDomestic
                             : p.region === "local"
-                              ? "本地"
-                              : "国际"}
+                              ? msg.models.regionLocal
+                              : msg.models.regionGlobal}
                       </span>
                       <span className="mono">
                         {p.id === "custom_openai"
@@ -452,11 +499,11 @@ export function SettingsWindow(): React.ReactElement {
             <div className="obs-card">
               {activePreset.id === "custom_openai" && (
                 <div className="control-row" style={{ paddingTop: 0 }}>
-                  <span className="control-title">接口协议</span>
+                  <span className="control-title">{msg.models.protocol}</span>
                   <div className="segmented-control">
                     {(
                       [
-                        ["openai_compatible", "OpenAI 兼容"],
+                        ["openai_compatible", msg.models.protoOpenAi],
                         ["anthropic", "Anthropic"],
                         ["gemini", "Gemini"],
                       ] as Array<[LlmProtocol, string]>
@@ -477,7 +524,7 @@ export function SettingsWindow(): React.ReactElement {
                                 },
                               },
                             },
-                            `协议：${label}`,
+                            label,
                           )
                         }
                       >
@@ -536,7 +583,7 @@ export function SettingsWindow(): React.ReactElement {
                 <div className="field-row">
                   <label>
                     {activePreset.id === "custom_openai"
-                      ? "API Key（可选）"
+                      ? msg.models.apiKeyOptional
                       : "API Key"}
                   </label>
                   <div className="input-action-row">
@@ -549,8 +596,10 @@ export function SettingsWindow(): React.ReactElement {
                         hasStoredKey
                           ? "••••••••••••••••••••"
                           : activePreset.id === "custom_openai"
-                            ? "输入 API Key（无鉴权接口可留空）"
-                            : `输入 ${activePreset.name} API Key`
+                            ? msg.models.apiKeyPlaceholderCustom
+                            : msg.models.apiKeyPlaceholder(
+                                activeProviderDisplayName,
+                              )
                       }
                     />
                     <button
@@ -558,7 +607,7 @@ export function SettingsWindow(): React.ReactElement {
                       className="btn-primary"
                       onClick={() => void handleSaveKey()}
                     >
-                      保存
+                      {msg.models.save}
                     </button>
                     {hasStoredKey && (
                       <button
@@ -566,7 +615,7 @@ export function SettingsWindow(): React.ReactElement {
                         className="btn-danger"
                         onClick={() => void handleDeleteKey()}
                       >
-                        清除
+                        {msg.models.clear}
                       </button>
                     )}
                     <button
@@ -575,7 +624,7 @@ export function SettingsWindow(): React.ReactElement {
                       disabled={testing}
                       onClick={() => void handleTestConnection()}
                     >
-                      {testing ? "测速中..." : "测试"}
+                      {testing ? msg.models.testing : msg.models.test}
                     </button>
                   </div>
                   <div
@@ -593,10 +642,10 @@ export function SettingsWindow(): React.ReactElement {
                         className={`status-dot ${hasStoredKey ? "" : "amber"}`}
                       />
                       {hasStoredKey
-                        ? "已加密存入钥匙串"
+                        ? msg.models.keychainSaved
                         : activePreset.id === "custom_openai"
-                          ? "未配置（无鉴权接口可留空）"
-                          : "未配置"}
+                          ? msg.models.notConfiguredCustom
+                          : msg.models.notConfigured}
                     </span>
                     {testResult && (
                       <span
@@ -615,7 +664,7 @@ export function SettingsWindow(): React.ReactElement {
                 <div className="control-row">
                   <span className="keychain-status">
                     <span className="status-dot" />
-                    免 Key · {activePreset.defaultBaseUrl}
+                    {msg.models.keylessLocal} · {activePreset.defaultBaseUrl}
                   </span>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     {testResult && (
@@ -635,7 +684,7 @@ export function SettingsWindow(): React.ReactElement {
                       disabled={testing}
                       onClick={() => void handleTestConnection()}
                     >
-                      {testing ? "测速中..." : "测试"}
+                      {testing ? msg.models.testing : msg.models.test}
                     </button>
                   </div>
                 </div>
@@ -643,13 +692,13 @@ export function SettingsWindow(): React.ReactElement {
 
               <div className="control-list">
                 <div className="control-row">
-                  <span className="control-title">DecisionPlane 路由</span>
+                  <span className="control-title">{msg.models.decisionPlane}</span>
                   <div className="segmented-control">
                     {(
                       [
-                        ["auto_fallback", "自动"],
+                        ["auto_fallback", msg.models.dpAuto],
                         ["gemini_decisions", "Gemini D2"],
-                        ["disabled", "关闭"],
+                        ["disabled", msg.models.dpOff],
                       ] as Array<[DecisionPlaneMode, string]>
                     ).map(([mode, label]) => (
                       <button
@@ -665,7 +714,7 @@ export function SettingsWindow(): React.ReactElement {
                                 decisionPlaneMode: mode,
                               },
                             },
-                            `DecisionPlane：${label}`,
+                            label,
                           )
                         }
                       >
@@ -677,7 +726,7 @@ export function SettingsWindow(): React.ReactElement {
 
                 <div className="control-row">
                   <div className="control-label-col">
-                    <span className="control-title">Token 预算</span>
+                    <span className="control-title">{msg.models.tokenBudget}</span>
                     <span className="control-sub mono">
                       {config.costPolicy.maxStepsPerTask} steps ·{" "}
                       {(config.costPolicy.maxTokensPerTask / 1000).toFixed(0)}k
@@ -714,17 +763,17 @@ export function SettingsWindow(): React.ReactElement {
                   justifyContent: "space-between",
                 }}
               >
-                <span className="control-title">最近审计日志</span>
+                <span className="control-title">{msg.models.recentAudit}</span>
                 <button
                   type="button"
                   className="mini-btn"
                   onClick={() => setTab("security")}
                 >
-                  全部 →
+                  {msg.models.viewAll}
                 </button>
               </div>
               {auditEntries.length === 0 ? (
-                <div className="hint-text mono">暂无记录</div>
+                <div className="hint-text mono">{msg.models.noRecords}</div>
               ) : (
                 <div className="audit-timeline">
                   {auditEntries.slice(0, 4).map(renderAuditRow)}
@@ -738,25 +787,29 @@ export function SettingsWindow(): React.ReactElement {
         {tab === "execution" && (
           <section className="panel">
             <div className="panel-header">
-              <h2>操控与小窗</h2>
+              <h2>{msg.execution.title}</h2>
               <button
                 type="button"
                 className="btn-secondary"
                 onClick={() => void openDesktopWindow("pip-stage")}
               >
                 <PipIcon size={13} />
-                打开小窗
+                {msg.execution.openPip}
               </button>
             </div>
 
             <div>
-              <div className="section-heading">执行模式</div>
+              <div className="section-heading">{msg.execution.modeSection}</div>
               <div className="exec-mode-grid">
                 {(
                   [
-                    ["auto", "自动切换", "智能分流本机与小窗"],
-                    ["host_native", "仅本机原生", "直接操控当前桌面"],
-                    ["virtual_stage", "仅虚拟小窗", "后台隔离，不抢鼠标"],
+                    ["auto", msg.execution.autoTitle, msg.execution.autoDesc],
+                    ["host_native", msg.execution.hostTitle, msg.execution.hostDesc],
+                    [
+                      "virtual_stage",
+                      msg.execution.virtualTitle,
+                      msg.execution.virtualDesc,
+                    ],
                   ] as Array<[ExecutionMode, string, string]>
                 ).map(([mode, title, desc]) => (
                   <button
@@ -766,7 +819,7 @@ export function SettingsWindow(): React.ReactElement {
                     onClick={() =>
                       void persistConfig(
                         { ...config, executionMode: mode },
-                        `执行模式：${title}`,
+                        title,
                       )
                     }
                   >
@@ -780,13 +833,13 @@ export function SettingsWindow(): React.ReactElement {
             <div className="obs-card">
               <div className="control-list">
                 <div className="control-row">
-                  <span className="control-title">麦克风触发</span>
+                  <span className="control-title">{msg.execution.micTrigger}</span>
                   <div className="segmented-control">
                     {(
                       [
-                        ["push_to_talk", "按住说话"],
-                        ["toggle", "单击开关"],
-                        ["continuous", "全双工"],
+                        ["push_to_talk", msg.execution.ptt],
+                        ["toggle", msg.execution.toggle],
+                        ["continuous", msg.execution.continuous],
                       ] as Array<[MicTriggerMode, string]>
                     ).map(([id, label]) => (
                       <button
@@ -796,7 +849,7 @@ export function SettingsWindow(): React.ReactElement {
                         onClick={() =>
                           void persistConfig(
                             { ...config, micTriggerMode: id },
-                            `麦克风：${label}`,
+                            label,
                           )
                         }
                       >
@@ -807,11 +860,11 @@ export function SettingsWindow(): React.ReactElement {
                 </div>
 
                 <div className="control-row">
-                  <span className="control-title">全局快捷键</span>
+                  <span className="control-title">{msg.execution.shortcuts}</span>
                   <div className="chip-wrap">
-                    <span className="kbd-chip">⌘⇧Space 指令</span>
-                    <span className="kbd-chip">⌥Space 语音</span>
-                    <span className="kbd-chip">2×ESC 急停</span>
+                    <span className="kbd-chip">{msg.execution.scCommand}</span>
+                    <span className="kbd-chip">{msg.execution.scVoice}</span>
+                    <span className="kbd-chip">{msg.execution.scStop}</span>
                   </div>
                 </div>
               </div>
@@ -823,7 +876,7 @@ export function SettingsWindow(): React.ReactElement {
         {tab === "companion" && (
           <section className="panel">
             <div className="panel-header">
-              <h2>语音与灵体</h2>
+              <h2>{msg.companion.title}</h2>
               <span className="status-pill-badge">
                 <span className="status-dot cyan" />
                 3D Sprite · &lt;1% CPU
@@ -840,7 +893,7 @@ export function SettingsWindow(): React.ReactElement {
                 }}
               >
                 <span className="section-heading" style={{ marginBottom: 0 }}>
-                  灵体形态
+                  {msg.companion.formSection}
                 </span>
                 <button
                   type="button"
@@ -848,11 +901,11 @@ export function SettingsWindow(): React.ReactElement {
                   onClick={() =>
                     void persistConfig(
                       { ...config, orbThemeId: "aurora-fluid" },
-                      "已切换：流动极光球",
+                      msg.companion.auroraSkin,
                     )
                   }
                 >
-                  流动极光球 (WebGL2)
+                  {msg.companion.auroraSkin}
                 </button>
               </div>
               <div className="companion-form-grid">
@@ -868,7 +921,7 @@ export function SettingsWindow(): React.ReactElement {
                       onClick={() =>
                         void persistConfig(
                           { ...config, orbThemeId: formId },
-                          `已切换：${meta.chineseName}`,
+                          locale === "zh-CN" ? meta.chineseName : meta.name,
                         )
                       }
                     >
@@ -879,9 +932,11 @@ export function SettingsWindow(): React.ReactElement {
                         eyeTracking={false}
                       />
                       <span className="companion-card-name">
-                        {meta.chineseName}
+                        {locale === "zh-CN" ? meta.chineseName : meta.name}
                       </span>
-                      <span className="companion-card-sub">{meta.name}</span>
+                      <span className="companion-card-sub">
+                        {locale === "zh-CN" ? meta.name : meta.badge}
+                      </span>
                     </button>
                   );
                 })}
@@ -891,57 +946,53 @@ export function SettingsWindow(): React.ReactElement {
             <div className="obs-card">
               <div className="control-list">
                 <div className="control-row">
-                  <span className="control-title">眼神追随</span>
+                  <span className="control-title">{msg.companion.eyeTracking}</span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={behavior.eyeTracking}
                     className={`obs-switch ${behavior.eyeTracking ? "on" : ""}`}
                     onClick={() =>
-                      void persistConfig(
-                        {
-                          ...config,
-                          companionBehavior: {
-                            ...behavior,
-                            eyeTracking: !behavior.eyeTracking,
-                          },
+                      void persistConfig({
+                        ...config,
+                        companionBehavior: {
+                          ...behavior,
+                          eyeTracking: !behavior.eyeTracking,
                         },
-                        `眼神追随：${behavior.eyeTracking ? "关" : "开"}`,
-                      )
+                      })
                     }
                   />
                 </div>
 
                 <div className="control-row">
-                  <span className="control-title">声波律动</span>
+                  <span className="control-title">
+                    {msg.companion.audioResonance}
+                  </span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={behavior.audioResonance}
                     className={`obs-switch ${behavior.audioResonance ? "on" : ""}`}
                     onClick={() =>
-                      void persistConfig(
-                        {
-                          ...config,
-                          companionBehavior: {
-                            ...behavior,
-                            audioResonance: !behavior.audioResonance,
-                          },
+                      void persistConfig({
+                        ...config,
+                        companionBehavior: {
+                          ...behavior,
+                          audioResonance: !behavior.audioResonance,
                         },
-                        `声波律动：${behavior.audioResonance ? "关" : "开"}`,
-                      )
+                      })
                     }
                   />
                 </div>
 
                 <div className="control-row">
-                  <span className="control-title">输出模式</span>
+                  <span className="control-title">{msg.companion.outputMode}</span>
                   <div className="segmented-control">
                     {(
                       [
-                        ["smart_follow", "智能跟随"],
-                        ["voice_first", "语音优先"],
-                        ["silent_hud", "纯浮窗静音"],
+                        ["smart_follow", msg.companion.smartFollow],
+                        ["voice_first", msg.companion.voiceFirst],
+                        ["silent_hud", msg.companion.silentHud],
                       ] as Array<[OutputMode, string]>
                     ).map(([mode, label]) => (
                       <button
@@ -949,10 +1000,7 @@ export function SettingsWindow(): React.ReactElement {
                         type="button"
                         className={`seg-btn ${config.outputMode === mode ? "active" : ""}`}
                         onClick={() =>
-                          void persistConfig(
-                            { ...config, outputMode: mode },
-                            `输出模式：${label}`,
-                          )
+                          void persistConfig({ ...config, outputMode: mode }, label)
                         }
                       >
                         {label}
@@ -962,42 +1010,39 @@ export function SettingsWindow(): React.ReactElement {
                 </div>
 
                 <div className="control-row">
-                  <span className="control-title">久置闭眼打盹 (5m)</span>
+                  <span className="control-title">{msg.companion.idleSleep}</span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={behavior.idleSleepMinutes > 0}
                     className={`obs-switch ${behavior.idleSleepMinutes > 0 ? "on" : ""}`}
                     onClick={() =>
-                      void persistConfig(
-                        {
-                          ...config,
-                          companionBehavior: {
-                            ...behavior,
-                            idleSleepMinutes:
-                              behavior.idleSleepMinutes > 0 ? 0 : 5,
-                          },
+                      void persistConfig({
+                        ...config,
+                        companionBehavior: {
+                          ...behavior,
+                          idleSleepMinutes:
+                            behavior.idleSleepMinutes > 0 ? 0 : 5,
                         },
-                        `久置打盹：${behavior.idleSleepMinutes > 0 ? "关" : "开"}`,
-                      )
+                      })
                     }
                   />
                 </div>
 
                 <div className="control-row">
-                  <span className="control-title">语音打断 (Barge-in)</span>
+                  <span className="control-title">{msg.companion.bargeIn}</span>
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     <button
                       type="button"
                       className="btn-secondary"
                       onClick={() =>
                         previewPlayer.speakImmediate(
-                          "你好，我是明哥。",
+                          msg.companion.previewPhrase,
                           config.voiceEngine,
                         )
                       }
                     >
-                      试听
+                      {msg.companion.previewSpeak}
                     </button>
                     <button
                       type="button"
@@ -1005,16 +1050,13 @@ export function SettingsWindow(): React.ReactElement {
                       aria-checked={config.voiceEngine.enableBargeIn}
                       className={`obs-switch ${config.voiceEngine.enableBargeIn ? "on" : ""}`}
                       onClick={() =>
-                        void persistConfig(
-                          {
-                            ...config,
-                            voiceEngine: {
-                              ...config.voiceEngine,
-                              enableBargeIn: !config.voiceEngine.enableBargeIn,
-                            },
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            enableBargeIn: !config.voiceEngine.enableBargeIn,
                           },
-                          `语音打断：${config.voiceEngine.enableBargeIn ? "关" : "开"}`,
-                        )
+                        })
                       }
                     />
                   </div>
@@ -1023,7 +1065,7 @@ export function SettingsWindow(): React.ReactElement {
             </div>
 
             <div>
-              <div className="section-heading">实时预览</div>
+              <div className="section-heading">{msg.companion.livePreview}</div>
               <div className="live-stage-box">
                 <CompanionCanvas
                   themeId={config.orbThemeId}
@@ -1034,14 +1076,14 @@ export function SettingsWindow(): React.ReactElement {
                   interactiveDrag
                 />
                 <div className="stage-mood-pills">
-                  {PREVIEW_MOODS.map((m) => (
+                  {PREVIEW_MOOD_IDS.map((mId) => (
                     <button
-                      key={m.id}
+                      key={mId}
                       type="button"
-                      className={`mood-pill-btn ${previewMood === m.id ? "active" : ""}`}
-                      onClick={() => setPreviewMood(m.id)}
+                      className={`mood-pill-btn ${previewMood === mId ? "active" : ""}`}
+                      onClick={() => setPreviewMood(mId)}
                     >
-                      {m.label}
+                      {msg.companion.moodLabels[mId]}
                     </button>
                   ))}
                 </div>
@@ -1051,11 +1093,11 @@ export function SettingsWindow(): React.ReactElement {
             <div className="obs-card">
               <div className="control-list">
                 <div className="control-row">
-                  <span className="control-title">语音识别 (STT)</span>
+                  <span className="control-title">{msg.companion.sttEngine}</span>
                   <div className="segmented-control">
                     {(
                       [
-                        ["system_browser", "系统免配置"],
+                        ["system_browser", msg.companion.sttSystem],
                         ["openai_compatible", "OpenAI / SenseVoice"],
                       ] as Array<[SttMode, string]>
                     ).map(([mode, label]) => (
@@ -1064,13 +1106,10 @@ export function SettingsWindow(): React.ReactElement {
                         type="button"
                         className={`seg-btn ${config.voiceEngine.sttMode === mode ? "active" : ""}`}
                         onClick={() =>
-                          void persistConfig(
-                            {
-                              ...config,
-                              voiceEngine: { ...config.voiceEngine, sttMode: mode },
-                            },
-                            `STT：${label}`,
-                          )
+                          void persistConfig({
+                            ...config,
+                            voiceEngine: { ...config.voiceEngine, sttMode: mode },
+                          })
                         }
                       >
                         {label}
@@ -1080,11 +1119,11 @@ export function SettingsWindow(): React.ReactElement {
                 </div>
 
                 <div className="control-row">
-                  <span className="control-title">语音播报 (TTS)</span>
+                  <span className="control-title">{msg.companion.ttsEngine}</span>
                   <div className="segmented-control">
                     {(
                       [
-                        ["system_speech", "系统朗读"],
+                        ["system_speech", msg.companion.ttsSystem],
                         ["openai_compatible", "OpenAI / CosyVoice"],
                       ] as Array<[TtsMode, string]>
                     ).map(([mode, label]) => (
@@ -1093,13 +1132,10 @@ export function SettingsWindow(): React.ReactElement {
                         type="button"
                         className={`seg-btn ${config.voiceEngine.ttsMode === mode ? "active" : ""}`}
                         onClick={() =>
-                          void persistConfig(
-                            {
-                              ...config,
-                              voiceEngine: { ...config.voiceEngine, ttsMode: mode },
-                            },
-                            `TTS：${label}`,
-                          )
+                          void persistConfig({
+                            ...config,
+                            voiceEngine: { ...config.voiceEngine, ttsMode: mode },
+                          })
                         }
                       >
                         {label}
@@ -1124,36 +1160,30 @@ export function SettingsWindow(): React.ReactElement {
                       type="button"
                       className="mini-btn"
                       onClick={() =>
-                        void persistConfig(
-                          {
-                            ...config,
-                            voiceEngine: {
-                              ...config.voiceEngine,
-                              sttBaseUrl: "https://api.siliconflow.cn/v1",
-                              sttModel: "FunAudioLLM/SenseVoiceSmall",
-                            },
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            sttBaseUrl: "https://api.siliconflow.cn/v1",
+                            sttModel: "FunAudioLLM/SenseVoiceSmall",
                           },
-                          "已填入 SenseVoice",
-                        )
+                        })
                       }
                     >
-                      硅基流动 SenseVoice
+                      SiliconFlow SenseVoice
                     </button>
                     <button
                       type="button"
                       className="mini-btn"
                       onClick={() =>
-                        void persistConfig(
-                          {
-                            ...config,
-                            voiceEngine: {
-                              ...config.voiceEngine,
-                              sttBaseUrl: "https://api.groq.com/openai/v1",
-                              sttModel: "whisper-large-v3-turbo",
-                            },
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            sttBaseUrl: "https://api.groq.com/openai/v1",
+                            sttModel: "whisper-large-v3-turbo",
                           },
-                          "已填入 Groq Whisper",
-                        )
+                        })
                       }
                     >
                       Groq Whisper
@@ -1162,17 +1192,14 @@ export function SettingsWindow(): React.ReactElement {
                       type="button"
                       className="mini-btn"
                       onClick={() =>
-                        void persistConfig(
-                          {
-                            ...config,
-                            voiceEngine: {
-                              ...config.voiceEngine,
-                              sttBaseUrl: "https://api.openai.com/v1",
-                              sttModel: "whisper-1",
-                            },
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            sttBaseUrl: "https://api.openai.com/v1",
+                            sttModel: "whisper-1",
                           },
-                          "已填入 OpenAI Whisper",
-                        )
+                        })
                       }
                     >
                       OpenAI Whisper
@@ -1216,8 +1243,8 @@ export function SettingsWindow(): React.ReactElement {
                       onChange={(e) => setVoiceSttKeyDraft(e.target.value)}
                       placeholder={
                         configuredKeys.includes("voice_stt")
-                          ? "专用 STT Key 已配置"
-                          : "可选：专用 STT API Key"
+                          ? msg.companion.sttKeyConfigured
+                          : msg.companion.sttKeyPlaceholder
                       }
                     />
                     <button
@@ -1231,10 +1258,10 @@ export function SettingsWindow(): React.ReactElement {
                         );
                         setVoiceSttKeyDraft("");
                         setConfiguredKeys(await listConfiguredProviders());
-                        setStatusBanner("STT Key 已存入钥匙串");
+                        setStatusBanner(msg.companion.sttKeyConfigured);
                       }}
                     >
-                      保存
+                      {msg.models.save}
                     </button>
                   </div>
                 </div>
@@ -1247,7 +1274,7 @@ export function SettingsWindow(): React.ReactElement {
         {tab === "mcp_skills" && (
           <section className="panel">
             <div className="panel-header">
-              <h2>MCP 与技能</h2>
+              <h2>{msg.mcp.title}</h2>
               <span className="status-pill-badge">
                 <span className="status-dot" />
                 Top-K Pruning
@@ -1255,19 +1282,19 @@ export function SettingsWindow(): React.ReactElement {
             </div>
 
             <div className="obs-card">
-              <div className="control-title">MCP 服务 (stdio)</div>
+              <div className="control-title">{msg.mcp.serverTitle}</div>
               <div className="two-col-grid">
                 <input
                   className="obs-input"
                   value={mcpName}
                   onChange={(e) => setMcpName(e.target.value)}
-                  placeholder="名称 (如 filesystem)"
+                  placeholder={msg.mcp.namePlaceholder}
                 />
                 <input
                   className="obs-input mono"
                   value={mcpCommand}
                   onChange={(e) => setMcpCommand(e.target.value)}
-                  placeholder="命令 (如 npx)"
+                  placeholder={msg.mcp.cmdPlaceholder}
                 />
               </div>
               <div className="input-action-row">
@@ -1275,7 +1302,7 @@ export function SettingsWindow(): React.ReactElement {
                   className="obs-input mono"
                   value={mcpArgs}
                   onChange={(e) => setMcpArgs(e.target.value)}
-                  placeholder="参数"
+                  placeholder={msg.mcp.argsPlaceholder}
                 />
                 <button
                   type="button"
@@ -1295,11 +1322,11 @@ export function SettingsWindow(): React.ReactElement {
                     setMcpName("");
                     void persistConfig(
                       { ...config, mcpServers: [...config.mcpServers, server] },
-                      `已添加 MCP：${cleanName}`,
+                      cleanName,
                     );
                   }}
                 >
-                  添加
+                  {msg.mcp.add}
                 </button>
               </div>
 
@@ -1311,17 +1338,13 @@ export function SettingsWindow(): React.ReactElement {
                       type="button"
                       className="tag-chip mono"
                       onClick={() =>
-                        void persistConfig(
-                          {
-                            ...config,
-                            mcpServers: config.mcpServers.filter(
-                              (x) => x.id !== s.id,
-                            ),
-                          },
-                          `已移除：${s.name}`,
-                        )
+                        void persistConfig({
+                          ...config,
+                          mcpServers: config.mcpServers.filter(
+                            (x) => x.id !== s.id,
+                          ),
+                        })
                       }
-                      title="点击移除"
                     >
                       {s.name} ({s.command}) ×
                     </button>
@@ -1331,9 +1354,9 @@ export function SettingsWindow(): React.ReactElement {
             </div>
 
             <div className="obs-card">
-              <div className="control-title">技能缓存 (0-Token)</div>
+              <div className="control-title">{msg.mcp.skillsTitle}</div>
               {skills.length === 0 ? (
-                <div className="hint-text mono">暂无已存技能</div>
+                <div className="hint-text mono">{msg.mcp.noSkills}</div>
               ) : (
                 <div className="audit-timeline">
                   {skills.map((sk) => (
@@ -1350,13 +1373,13 @@ export function SettingsWindow(): React.ReactElement {
                           onClick={() => {
                             void replaySkill(sk.id).then((rep) => {
                               setStatusBanner(
-                                `回放${rep.ok ? "成功" : "失败"} · ${rep.tokensSpent ?? 0} tok`,
+                                `${rep.ok ? "OK" : "ERR"} · ${rep.tokensSpent ?? 0} tok`,
                               );
                               void refreshAuditAndSkills();
                             });
                           }}
                         >
-                          回放
+                          {msg.mcp.replay}
                         </button>
                         <button
                           type="button"
@@ -1367,7 +1390,7 @@ export function SettingsWindow(): React.ReactElement {
                             )
                           }
                         >
-                          删除
+                          {msg.mcp.remove}
                         </button>
                       </div>
                     </div>
@@ -1382,7 +1405,7 @@ export function SettingsWindow(): React.ReactElement {
         {tab === "security" && (
           <section className="panel">
             <div className="panel-header">
-              <h2>安全与审计</h2>
+              <h2>{msg.security.title}</h2>
               <span className="status-pill-badge">
                 <span className="status-dot" />
                 Zero-Trust
@@ -1390,13 +1413,13 @@ export function SettingsWindow(): React.ReactElement {
             </div>
 
             <div className="obs-card">
-              <div className="control-title">隐私黑名单</div>
+              <div className="control-title">{msg.security.blacklistTitle}</div>
               <div className="input-action-row">
                 <input
                   className="obs-input"
                   value={newBlacklistApp}
                   onChange={(e) => setNewBlacklistApp(e.target.value)}
-                  placeholder="应用名 (如 WeChat / 1Password)"
+                  placeholder={msg.security.blacklistPlaceholder}
                 />
                 <button
                   type="button"
@@ -1413,11 +1436,11 @@ export function SettingsWindow(): React.ReactElement {
                           val,
                         ],
                       },
-                      `已加入黑名单：${val}`,
+                      val,
                     );
                   }}
                 >
-                  添加
+                  {msg.security.add}
                 </button>
               </div>
               <div className="chip-wrap">
@@ -1434,7 +1457,6 @@ export function SettingsWindow(): React.ReactElement {
                         ),
                       })
                     }
-                    title="点击移除"
                   >
                     {app} ×
                   </button>
@@ -1451,7 +1473,7 @@ export function SettingsWindow(): React.ReactElement {
                   gap: 8,
                 }}
               >
-                <span className="control-title">操作审计</span>
+                <span className="control-title">{msg.security.auditTitle}</span>
                 <div style={{ display: "flex", gap: 6 }}>
                   <button
                     type="button"
@@ -1462,33 +1484,33 @@ export function SettingsWindow(): React.ReactElement {
                         "fs.delete_file",
                         { path: "~/Documents/demo-safe-drill.txt" },
                       ).then(() => void refreshAuditAndSkills());
-                      setStatusBanner("已触发审批演练");
+                      setStatusBanner(msg.security.drillApproval);
                     }}
                   >
-                    演练审批
+                    {msg.security.drillApproval}
                   </button>
                   <button
                     type="button"
                     className="btn-secondary"
                     onClick={() => void refreshAuditAndSkills()}
                   >
-                    刷新
+                    {msg.security.refresh}
                   </button>
                   <button
                     type="button"
                     className="btn-danger"
                     onClick={() => {
                       void clearAuditTimeline().then(() => setAuditEntries([]));
-                      setStatusBanner("已清空审计日志");
+                      setStatusBanner(msg.security.clear);
                     }}
                   >
-                    清空
+                    {msg.security.clear}
                   </button>
                 </div>
               </div>
 
               {auditEntries.length === 0 ? (
-                <div className="hint-text mono">暂无审计记录</div>
+                <div className="hint-text mono">{msg.security.noAudit}</div>
               ) : (
                 <div className="audit-timeline">
                   {auditEntries.map(renderAuditRow)}

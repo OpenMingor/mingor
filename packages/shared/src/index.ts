@@ -48,6 +48,9 @@ export type MicTriggerMode = z.infer<typeof MicTriggerModeSchema>;
 export const CostPresetSchema = z.enum(["eco", "balanced", "performance"]);
 export type CostPreset = z.infer<typeof CostPresetSchema>;
 
+export const AppLanguageSchema = z.enum(["auto", "zh-CN", "en-US", "ja-JP"]);
+export type AppLanguage = z.infer<typeof AppLanguageSchema>;
+
 export const DisplayNormalizedCoordSchema = z.object({
   displayId: z.string().min(1),
   nx: z.number().min(0).max(1),
@@ -113,6 +116,7 @@ export type TokenBudgetPolicy = z.infer<typeof TokenBudgetPolicySchema>;
 
 export const MingorConfigSchema = z.object({
   onboardingCompleted: z.boolean().default(false),
+  language: AppLanguageSchema.default("auto"),
   outputMode: OutputModeSchema,
   executionMode: ExecutionModeSchema,
   micTriggerMode: MicTriggerModeSchema,
@@ -174,6 +178,7 @@ export function createBudgetPolicyForPreset(
 export function createDefaultConfig(): MingorConfig {
   return {
     onboardingCompleted: false,
+    language: "auto",
     outputMode: "smart_follow",
     executionMode: "auto",
     micTriggerMode: "push_to_talk",

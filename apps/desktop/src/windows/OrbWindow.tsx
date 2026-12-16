@@ -21,6 +21,7 @@ import {
   StopSquareIcon,
   VolumeOffIcon,
 } from "../components/Icons";
+import { getMessages, resolveLocale } from "../i18n";
 import {
   isTauriRuntime,
   launchLocalApp,
@@ -34,6 +35,7 @@ import {
   resolveToolApproval,
   saveAppConfig,
   submitUserTurn,
+  syncOrbWindowLayout,
   toggleCommandBar,
   triggerEmergencyStop,
 } from "../bridge";
@@ -75,6 +77,9 @@ export function OrbWindow(): React.ReactElement {
   const [showHud, setShowHud] = useState(false);
   const [dockHovered, setDockHovered] = useState(false);
   const [idleAsleep, setIdleAsleep] = useState(false);
+  const [popoverPlacement, setPopoverPlacement] = useState<"above" | "below">(
+    "above",
+  );
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(
     null,
   );
@@ -84,6 +89,11 @@ export function OrbWindow(): React.ReactElement {
     rawMechanicalParams: Record<string, string>;
     summary: string;
   } | null>(null);
+
+  const locale = resolveLocale(config.language);
+  const msg = useMemo(() => getMessages(config.language), [config.language]);
+  const msgRef = useRef(msg);
+  msgRef.current = msg;
 
   const orbHostRef = useRef<HTMLDivElement | null>(null);
   const pointerOffsetRef = useRef<[number, number]>([0, 0]);
@@ -107,6 +117,23 @@ export function OrbWindow(): React.ReactElement {
 
   const lastTurnChannelRef = useRef<"voice" | "text">("text");
 
+  const hasExpandedOverlay =
+    Boolean(pendingApproval) || showHud || Boolean(contextMenu);
+
+  // Dynamically grow/shrink the native frameless orb window so dragging up is
+  // never blocked by an invisible empty area hitting the OS top menu bar.
+  useEffect(() => {
+    let active = true;
+    void syncOrbWindowLayout(hasExpandedOverlay)
+      .then((placement) => {
+        if (active) setPopoverPlacement(placement);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [hasExpandedOverlay]);
+
   const wakeCompanion = useCallback(() => {
     lastInteractionAtRef.current = Date.now();
     if (idleAsleepRef.current) {
@@ -116,9 +143,10 @@ export function OrbWindow(): React.ReactElement {
 
   const startVoiceListening = useCallback(async () => {
     wakeCompanion();
+    const t = msgRef.current.orb;
     if (orbStateRef.current === "privacy_locked") {
-      setHudMeta("隐私暂停中");
-      setHudText("右键灵体可随时解除隐私锁定。");
+      setHudMeta(t.privacyLockedTitle);
+      setHudText(t.privacyLockedBody);
       setShowHud(true);
       return;
     }
@@ -133,12 +161,8 @@ export function OrbWindow(): React.ReactElement {
     }
 
     setOrbState("listening");
-    setHudMeta(
-      cfg.micTriggerMode === "push_to_talk"
-        ? "LISTENING · 松开发送"
-        : "LISTENING · 说完自动发送",
-    );
-    setHudText("正在聆听你的声音...");
+    setHudMeta("LISTENING");
+    setHudText(t.listeningHint);
     setShowHud(true);
 
     await mic.start(
@@ -151,8 +175,8 @@ export function OrbWindow(): React.ReactElement {
         },
         onFinalTranscript: (finalText) => {
           setOrbState("thinking");
-          setHudMeta("THINKING · 语音指令已发送");
-          setHudText(`你: ${finalText}`);
+          setHudMeta("THINKING");
+          setHudText(finalText);
           lastTurnChannelRef.current = "voice";
           void submitUserTurn(
             {
@@ -168,15 +192,22 @@ export function OrbWindow(): React.ReactElement {
         onBargeIn: () => {
           tts.stop();
         },
+        onNativeCapturedNoStt: (secs) => {
+          const curT = msgRef.current.orb;
+          setOrbState("idle");
+          setHudMeta(curT.nativeAudioReadyTitle);
+          setHudText(curT.nativeAudioReadyBody(secs));
+          setShowHud(true);
+        },
         onInfo: (message) => {
           setOrbState("idle");
-          setHudMeta("原生麦克风就绪");
+          setHudMeta(msgRef.current.orb.nativeAudioReadyTitle);
           setHudText(message);
           setShowHud(true);
         },
         onError: (message) => {
           setOrbState("idle");
-          setHudMeta("语音引擎提示");
+          setHudMeta(msgRef.current.orb.voiceTipTitle);
           setHudText(message);
           setShowHud(true);
         },
@@ -194,7 +225,6 @@ export function OrbWindow(): React.ReactElement {
     }
   }, []);
 
-  // Idle Sleep watcher (closes eyes peacefully after configured idle minutes)
   useEffect(() => {
     const timer = window.setInterval(() => {
       const mins = configRef.current.companionBehavior?.idleSleepMinutes ?? 5;
@@ -209,7 +239,6 @@ export function OrbWindow(): React.ReactElement {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Close context menu when clicking outside or pressing Escape
   useEffect(() => {
     if (!contextMenu) return;
     const dismiss = () => setContextMenu(null);
@@ -235,12 +264,12 @@ export function OrbWindow(): React.ReactElement {
       if (st !== "idle") wakeCompanion();
       setOrbState(st);
     }).then((fn) => unlisteners.push(fn));
-    void listenHudNotice((msg) => {
+    void listenHudNotice((notice) => {
       wakeCompanion();
       ttsRef.current?.stop();
       micRef.current?.stop();
       setPendingApproval(null);
-      setHudText(msg);
+      setHudText(notice);
       setHudMeta("SECURITY NOTICE");
       setShowHud(true);
     }).then((fn) => unlisteners.push(fn));
@@ -329,7 +358,7 @@ export function OrbWindow(): React.ReactElement {
           ttsRef.current?.flush(cfg.voiceEngine);
         }
       } else if (evt.type === "error") {
-        setHudText((prev) => `${prev ? `${prev}\n` : ""}错误: ${evt.message}`);
+        setHudText((prev) => `${prev ? `${prev}\n` : ""}ERR: ${evt.message}`);
         setShowHud(true);
       }
     }).then((fn) => unlisteners.push(fn));
@@ -423,8 +452,8 @@ export function OrbWindow(): React.ReactElement {
     setHudMeta("OUTPUT MODE");
     setHudText(
       nextOutput === "silent_hud"
-        ? "已切换为「纯浮窗静音模式」，办公室完全不发声。"
-        : "已恢复「智能跟随输出模式」。",
+        ? msg.orb.silentEnabledBody
+        : msg.orb.smartFollowBody,
     );
     setShowHud(true);
   };
@@ -434,13 +463,13 @@ export function OrbWindow(): React.ReactElement {
     if (orbState === "privacy_locked") {
       setOrbState("idle");
       setHudMeta("PRIVACY UNLOCKED");
-      setHudText("已恢复常规待机状态。");
+      setHudText(msg.orb.privacyOffBody);
     } else {
       ttsRef.current?.stop();
       micRef.current?.stop();
       setOrbState("privacy_locked");
       setHudMeta("PRIVACY LOCKED");
-      setHudText("已进入隐私闭眼休眠，暂停语音与屏幕感知。");
+      setHudText(msg.orb.privacyOnBody);
     }
     setShowHud(true);
   };
@@ -483,7 +512,6 @@ export function OrbWindow(): React.ReactElement {
     const dy = e.clientY - drag.startY;
     const dist = Math.hypot(dx, dy);
 
-    // Give subtle spring tilt feedback during drag
     dragOffsetRef.current = [
       Math.max(-1, Math.min(1, dx / 48)),
       Math.max(-1, Math.min(1, dy / 48)),
@@ -492,7 +520,6 @@ export function OrbWindow(): React.ReactElement {
     if (dist > 6 && !drag.startedDrag) {
       drag.startedDrag = true;
       if (isTauriRuntime()) {
-        // Trigger native OS frameless window drag with spring tail sway
         void getCurrentWindow()
           .startDragging()
           .finally(() => {
@@ -518,25 +545,21 @@ export function OrbWindow(): React.ReactElement {
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     wakeCompanion();
-    const menuWidth = 190;
-    const menuHeight = 250;
-    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuWidth - 8));
-    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuHeight - 8));
-    setContextMenu({ x, y });
+    // Ensure window expands so the full context menu renders cleanly inside bounds
+    setContextMenu({ x: 76, y: 12 });
   };
 
   const isListening = orbState === "listening";
   const showStateChip = orbState !== "idle" || idleAsleep;
 
-  return (
-    <div className="orb-window">
-      {/* 1. Unforgeable Raw Mechanical Parameter Approval Card (Redline #10) */}
+  const overlayPanel = (
+    <>
       {pendingApproval && (
         <div className="approval-popover">
           <div className="approval-header">
             <span className="approval-badge">
               <LockIcon size={12} />
-              高危参数审批
+              {msg.orb.approvalBadge}
             </span>
             <span className="approval-tool">{pendingApproval.toolName}</span>
           </div>
@@ -554,20 +577,19 @@ export function OrbWindow(): React.ReactElement {
               className="approval-btn deny"
               onClick={() => void handleApprovalDecision(false)}
             >
-              Deny
+              {msg.orb.deny}
             </button>
             <button
               type="button"
               className="approval-btn approve"
               onClick={() => void handleApprovalDecision(true)}
             >
-              Approve
+              {msg.orb.approve}
             </button>
           </div>
         </div>
       )}
 
-      {/* 2. Sleek Compact Obsidian HUD Reply Bubble */}
       {!pendingApproval && showHud && (
         <div className="floating-hud">
           <div className="floating-hud-header">
@@ -580,126 +602,150 @@ export function OrbWindow(): React.ReactElement {
                 type="button"
                 className={`icon-ghost-btn ${hudPinned ? "active" : ""}`}
                 onClick={() => setHudPinned((v) => !v)}
-                title={hudPinned ? "取消固定" : "固定气泡"}
+                title={hudPinned ? msg.orb.unpin : msg.orb.pin}
               >
-                <PinIcon size={12} />
+                <PinIcon size={13} />
               </button>
               <button
                 type="button"
                 className="icon-ghost-btn"
                 onClick={() => void navigator.clipboard?.writeText(hudText)}
-                title="复制回复"
+                title={msg.orb.copy}
               >
-                <CopyIcon size={12} />
+                <CopyIcon size={13} />
               </button>
-              {!hudPinned && (
-                <button
-                  type="button"
-                  className="icon-ghost-btn"
-                  onClick={() => setShowHud(false)}
-                  title="收起气泡"
-                >
-                  <CloseIcon size={12} />
-                </button>
-              )}
+              <button
+                type="button"
+                className="icon-ghost-btn close-btn"
+                onClick={() => {
+                  setHudPinned(false);
+                  setShowHud(false);
+                }}
+                title={msg.orb.close}
+              >
+                <CloseIcon size={13} />
+              </button>
             </div>
           </div>
           <div className="floating-hud-body">{hudText || "..."}</div>
         </div>
       )}
+    </>
+  );
 
-      {/* 3. Pure Frameless 3D Companion Stage + Hover-Only 5-Icon Micro Pill Dock */}
+  const companionStage = (
+    <div
+      className={`companion-stage-zone ${dockHovered || isListening ? "dock-visible" : ""}`}
+      onMouseEnter={() => {
+        wakeCompanion();
+        setDockHovered(true);
+      }}
+      onMouseLeave={() => {
+        setDockHovered(false);
+        pointerOffsetRef.current = [0, 0];
+        dragOffsetRef.current = [0, 0];
+      }}
+    >
       <div
-        className={`companion-stage-zone ${dockHovered || isListening ? "dock-visible" : ""}`}
-        onMouseEnter={() => {
-          wakeCompanion();
-          setDockHovered(true);
+        className="companion-canvas-shell"
+        onPointerDown={handleCompanionPointerDown}
+        onPointerMove={handleCompanionPointerMove}
+        onPointerUp={handleCompanionPointerUp}
+        onDoubleClick={() => {
+          lastTurnChannelRef.current = "text";
+          void toggleCommandBar();
         }}
-        onMouseLeave={() => {
-          setDockHovered(false);
-          pointerOffsetRef.current = [0, 0];
-          dragOffsetRef.current = [0, 0];
-        }}
+        onContextMenu={handleContextMenu}
+        title={msg.orb.tooltip}
       >
-        <div
-          className="companion-canvas-shell"
-          onPointerDown={handleCompanionPointerDown}
-          onPointerMove={handleCompanionPointerMove}
-          onPointerUp={handleCompanionPointerUp}
-          onDoubleClick={() => {
+        <span
+          className={`companion-state-chip ${orbState} ${showStateChip ? "force-visible" : ""}`}
+        >
+          {idleAsleep && orbState === "idle" ? "SLEEPING" : STATE_LABELS[orbState]}
+        </span>
+        <div className="companion-canvas-host" ref={orbHostRef} />
+      </div>
+
+      <div className="micro-pill-dock" role="toolbar" aria-label="Mingor actions">
+        <button
+          type="button"
+          className={`micro-dock-btn ${isListening ? "active" : ""}`}
+          onClick={toggleVoiceClick}
+          title={isListening ? msg.orb.dockMicStop : msg.orb.dockMicStart}
+        >
+          <MicIcon size={14} />
+        </button>
+        <button
+          type="button"
+          className="micro-dock-btn"
+          onClick={() => {
             lastTurnChannelRef.current = "text";
             void toggleCommandBar();
           }}
-          onContextMenu={handleContextMenu}
-          title="单击语音 · 拖动移动 · 双击指令窗 · 右键切换形态与静音"
+          title={msg.orb.dockCommand}
         >
-          <span
-            className={`companion-state-chip ${orbState} ${showStateChip ? "force-visible" : ""}`}
-          >
-            {idleAsleep && orbState === "idle" ? "SLEEPING" : STATE_LABELS[orbState]}
-          </span>
-          <div className="companion-canvas-host" ref={orbHostRef} />
-        </div>
-
-        <div className="micro-pill-dock" role="toolbar" aria-label="Mingor 快捷操作">
-          <button
-            type="button"
-            className={`micro-dock-btn ${isListening ? "active" : ""}`}
-            onClick={toggleVoiceClick}
-            title={isListening ? "停止语音聆听" : "开始实时语音 (Alt+Space)"}
-          >
-            <MicIcon size={14} />
-          </button>
-          <button
-            type="button"
-            className="micro-dock-btn"
-            onClick={() => {
-              lastTurnChannelRef.current = "text";
-              void toggleCommandBar();
-            }}
-            title="静默图文指令窗 (Cmd/Ctrl+Shift+Space)"
-          >
-            <CommandIcon size={14} />
-          </button>
-          <button
-            type="button"
-            className="micro-dock-btn"
-            onClick={() => void openDesktopWindow("pip-stage")}
-            title="画中画虚拟浏览器（不抢主屏鼠标）"
-          >
-            <PipIcon size={14} />
-          </button>
-          <button
-            type="button"
-            className="micro-dock-btn"
-            onClick={() => void openDesktopWindow("settings")}
-            title="打开 Mingor 设置中心"
-          >
-            <SettingsIcon size={14} />
-          </button>
-          <button
-            type="button"
-            className="micro-dock-btn danger"
-            onClick={() => {
-              ttsRef.current?.stop();
-              micRef.current?.stop();
-              void triggerEmergencyStop();
-            }}
-            title="硬件级急停 (2×ESC)"
-          >
-            <StopSquareIcon size={13} />
-          </button>
-        </div>
+          <CommandIcon size={14} />
+        </button>
+        <button
+          type="button"
+          className="micro-dock-btn"
+          onClick={() => void openDesktopWindow("pip-stage")}
+          title={msg.orb.dockPip}
+        >
+          <PipIcon size={14} />
+        </button>
+        <button
+          type="button"
+          className="micro-dock-btn"
+          onClick={() => void openDesktopWindow("settings")}
+          title={msg.orb.dockSettings}
+        >
+          <SettingsIcon size={14} />
+        </button>
+        <button
+          type="button"
+          className="micro-dock-btn danger"
+          onClick={() => {
+            ttsRef.current?.stop();
+            micRef.current?.stop();
+            void triggerEmergencyStop();
+          }}
+          title={msg.orb.dockStop}
+        >
+          <StopSquareIcon size={13} />
+        </button>
       </div>
+    </div>
+  );
 
-      {/* 4. Right-Click Obsidian Quick Context Menu */}
+  const windowClass = hasExpandedOverlay
+    ? `orb-window expanded-${popoverPlacement}`
+    : "orb-window";
+
+  return (
+    <div className={windowClass}>
+      {popoverPlacement === "above" ? (
+        <>
+          {overlayPanel}
+          {companionStage}
+        </>
+      ) : (
+        <>
+          {companionStage}
+          {overlayPanel}
+        </>
+      )}
+
       {contextMenu && (
         <div
           className="orb-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
+          style={{
+            left: contextMenu.x,
+            top: popoverPlacement === "below" ? 186 : contextMenu.y,
+          }}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <div className="ctx-section-label">Companion Form</div>
+          <div className="ctx-section-label">{msg.orb.ctxForm}</div>
           {QUICK_SKIN_IDS.map((id) => {
             const meta = themes.find((t) => t.id === id);
             if (!meta) return null;
@@ -711,7 +757,7 @@ export function OrbWindow(): React.ReactElement {
                 className={`ctx-item ${selected ? "selected" : ""}`}
                 onClick={() => void handleSelectSkin(id)}
               >
-                <span>{meta.chineseName}</span>
+                <span>{locale === "zh-CN" ? meta.chineseName : meta.name}</span>
                 {selected && <CheckIcon size={12} />}
               </button>
             );
@@ -727,8 +773,8 @@ export function OrbWindow(): React.ReactElement {
           >
             <span>
               {config.outputMode === "silent_hud"
-                ? "恢复智能语音跟随"
-                : "切换办公纯浮窗静音"}
+                ? msg.orb.ctxSilentOff
+                : msg.orb.ctxSilentOn}
             </span>
             <VolumeOffIcon size={13} />
           </button>
@@ -741,7 +787,9 @@ export function OrbWindow(): React.ReactElement {
             }}
           >
             <span>
-              {orbState === "privacy_locked" ? "解除隐私休眠" : "隐私暂停（闭眼休眠）"}
+              {orbState === "privacy_locked"
+                ? msg.orb.ctxPrivacyOff
+                : msg.orb.ctxPrivacyOn}
             </span>
             <MoonSleepIcon size={13} />
           </button>
@@ -754,7 +802,7 @@ export function OrbWindow(): React.ReactElement {
               void openDesktopWindow("settings");
             }}
           >
-            <span>打开设置中心...</span>
+            <span>{msg.orb.ctxSettings}</span>
             <SettingsIcon size={13} />
           </button>
         </div>

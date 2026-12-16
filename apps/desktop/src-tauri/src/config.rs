@@ -124,6 +124,10 @@ fn default_idle_sleep_minutes() -> u32 {
     5
 }
 
+fn default_language() -> String {
+    "auto".into()
+}
+
 /// Non-secret local preferences persisted under user config directory.
 /// API keys are strictly forbidden here and stored exclusively via `security::secret_store`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,6 +135,8 @@ fn default_idle_sleep_minutes() -> u32 {
 pub struct MingorConfig {
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default = "default_language")]
+    pub language: String,
     pub output_mode: String,
     pub execution_mode: String,
     pub mic_trigger_mode: String,
@@ -151,6 +157,7 @@ impl Default for MingorConfig {
     fn default() -> Self {
         Self {
             onboarding_completed: false,
+            language: "auto".into(),
             output_mode: "smart_follow".into(),
             execution_mode: "auto".into(),
             mic_trigger_mode: "push_to_talk".into(),

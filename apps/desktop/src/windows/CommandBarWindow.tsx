@@ -1,8 +1,16 @@
-import React, { useEffect, useRef, useState } from "react";
-import type { ExecutionMode, ImageAttachment } from "@mingor/shared";
-import { BrandWispMark, SearchIcon } from "../components/Icons";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  createDefaultConfig,
+  type ExecutionMode,
+  type ImageAttachment,
+  type MingorConfig,
+} from "@mingor/shared";
+import { BrandWispMark, CloseIcon, SearchIcon } from "../components/Icons";
+import { getMessages } from "../i18n";
 import {
   hideDesktopWindow,
+  listenConfigUpdated,
+  loadAppConfig,
   runAutonomousAgent,
   submitUserTurn,
 } from "../bridge";
@@ -34,6 +42,7 @@ async function fileToAttachment(
 }
 
 export function CommandBarWindow(): React.ReactElement {
+  const [config, setConfig] = useState<MingorConfig>(() => createDefaultConfig());
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
   const [overrideMode, setOverrideMode] = useState<ExecutionMode | "default">(
@@ -43,15 +52,25 @@ export function CommandBarWindow(): React.ReactElement {
   const [sending, setSending] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
+  const msg = useMemo(() => getMessages(config.language), [config.language]);
+
   useEffect(() => {
     inputRef.current?.focus();
+    void loadAppConfig().then(setConfig).catch(() => {});
+    let unlisten: (() => void) | null = null;
+    void listenConfigUpdated(setConfig).then((fn) => {
+      unlisten = fn;
+    });
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         void hideDesktopWindow("command-bar");
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      unlisten?.();
+    };
   }, []);
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -146,11 +165,18 @@ export function CommandBarWindow(): React.ReactElement {
               void handleSend();
             }
           }}
-          placeholder="Ask Mingor or paste a screenshot...（回车发送，Shift+回车换行）"
+          placeholder={msg.commandBar.placeholder}
         />
-        <div className="cmd-hotkey-group" data-tauri-drag-region>
+        <div className="cmd-hotkey-group">
           <span className="kbd-chip">⌘⇧Space</span>
-          <span className="kbd-chip">ESC</span>
+          <button
+            type="button"
+            className="icon-ghost-btn close-btn"
+            onClick={() => void hideDesktopWindow("command-bar")}
+            title={msg.commandBar.close}
+          >
+            <CloseIcon size={13} />
+          </button>
         </div>
       </div>
 
@@ -183,7 +209,7 @@ export function CommandBarWindow(): React.ReactElement {
         <div className="cmd-mode-pills">
           {(
             [
-              ["default", "Default"],
+              ["default", msg.commandBar.defaultMode],
               ["auto", "/auto"],
               ["host_native", "/host"],
               ["virtual_stage", "/virtual"],
@@ -202,9 +228,8 @@ export function CommandBarWindow(): React.ReactElement {
             type="button"
             className={`mini-btn ${autonomousMode ? "active" : ""}`}
             onClick={() => setAutonomousMode((v) => !v)}
-            title="开启后由 AutonomousAgentLoop 多步自动调用工具与画中画小窗"
           >
-            {autonomousMode ? "✓ 多步自主" : "单轮极速"}
+            {autonomousMode ? msg.commandBar.multiStep : msg.commandBar.singleStep}
           </button>
         </div>
 
@@ -214,7 +239,7 @@ export function CommandBarWindow(): React.ReactElement {
           disabled={sending}
           onClick={() => void handleSend()}
         >
-          {sending ? "发送中..." : "发送 ↵"}
+          {sending ? msg.commandBar.sending : msg.commandBar.send}
         </button>
       </div>
     </div>

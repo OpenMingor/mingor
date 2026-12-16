@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   PROVIDER_PRESETS,
   createBudgetPolicyForPreset,
@@ -7,6 +7,7 @@ import {
   type LlmProviderId,
   type MingorConfig,
 } from "@mingor/shared";
+import { getMessages } from "../i18n";
 import {
   getRuntimeBootstrap,
   saveProviderSecret,
@@ -45,6 +46,8 @@ export function OnboardingWizard({
   const [testing, setTesting] = useState(false);
   const [testRes, setTestRes] = useState<ConnectionTestResponse | null>(null);
 
+  const msg = useMemo(() => getMessages(config.language), [config.language]);
+
   useEffect(() => {
     void getRuntimeBootstrap().then(setBootstrap).catch(() => {});
   }, []);
@@ -52,6 +55,10 @@ export function OnboardingWizard({
   const activePreset = getProviderPreset(
     draft.modelRouting.defaultProfile.providerId,
   );
+  const activeName =
+    activePreset.id === "custom_openai"
+      ? msg.models.customName
+      : activePreset.name;
 
   const selectProvider = (id: LlmProviderId) => {
     const preset = getProviderPreset(id);
@@ -102,7 +109,11 @@ export function OnboardingWizard({
   const applyPersonaAndFinish = async (
     persona: "office_silent" | "balanced" | "home_voice",
   ) => {
-    let next: MingorConfig = { ...draft, onboardingCompleted: true };
+    let next: MingorConfig = {
+      ...draft,
+      language: config.language,
+      onboardingCompleted: true,
+    };
     if (persona === "office_silent") {
       next = {
         ...next,
@@ -135,10 +146,10 @@ export function OnboardingWizard({
     <div className="onboarding-card">
       <div className="onboarding-header">
         <div>
-          <h3>初始化引导 ({step}/3)</h3>
+          <h3>{msg.onboarding.title(step)}</h3>
         </div>
         <button type="button" className="mini-btn" onClick={onSkip}>
-          跳过
+          {msg.onboarding.skip}
         </button>
       </div>
 
@@ -146,21 +157,43 @@ export function OnboardingWizard({
         <div className="onboarding-body">
           <div className="perm-grid">
             <div className="perm-item">
-              <span>麦克风</span>
-              <strong className={bootstrap?.permissions.microphone ? "inline-ok" : "hint-text"}>
-                {bootstrap?.permissions.microphone ? "已就绪" : "按需授权"}
+              <span>{msg.overview.micPerm}</span>
+              <strong
+                className={
+                  bootstrap?.permissions.microphone ? "inline-ok" : "hint-text"
+                }
+              >
+                {bootstrap?.permissions.microphone
+                  ? msg.overview.ready
+                  : msg.overview.onDemand}
               </strong>
             </div>
             <div className="perm-item">
-              <span>屏幕录制</span>
-              <strong className={bootstrap?.permissions.screenRecording ? "inline-ok" : "hint-text"}>
-                {bootstrap?.permissions.screenRecording ? "已就绪" : "可选"}
+              <span>{msg.overview.screenPerm}</span>
+              <strong
+                className={
+                  bootstrap?.permissions.screenRecording
+                    ? "inline-ok"
+                    : "hint-text"
+                }
+              >
+                {bootstrap?.permissions.screenRecording
+                  ? msg.overview.ready
+                  : msg.overview.optional}
               </strong>
             </div>
             <div className="perm-item">
-              <span>辅助功能</span>
-              <strong className={bootstrap?.permissions.accessibility ? "inline-ok" : "hint-text"}>
-                {bootstrap?.permissions.accessibility ? "已就绪" : "可选"}
+              <span>{msg.overview.accessPerm}</span>
+              <strong
+                className={
+                  bootstrap?.permissions.accessibility
+                    ? "inline-ok"
+                    : "hint-text"
+                }
+              >
+                {bootstrap?.permissions.accessibility
+                  ? msg.overview.ready
+                  : msg.overview.optional}
               </strong>
             </div>
           </div>
@@ -173,7 +206,7 @@ export function OnboardingWizard({
               className="btn-primary"
               onClick={() => setStep(2)}
             >
-              下一步 →
+              {msg.onboarding.next}
             </button>
           </div>
         </div>
@@ -191,7 +224,7 @@ export function OnboardingWizard({
                   className={`btn-secondary ${activePreset.id === id ? "active" : ""}`}
                   onClick={() => selectProvider(id)}
                 >
-                  {p.name}
+                  {id === "custom_openai" ? msg.models.customName : p.name}
                 </button>
               );
             })}
@@ -199,11 +232,11 @@ export function OnboardingWizard({
           {activePreset.id === "custom_openai" && (
             <>
               <div className="control-row" style={{ padding: "4px 0" }}>
-                <span className="control-title">接口协议</span>
+                <span className="control-title">{msg.models.protocol}</span>
                 <div className="segmented-control">
                   {(
                     [
-                      ["openai_compatible", "OpenAI 兼容"],
+                      ["openai_compatible", msg.models.protoOpenAi],
                       ["anthropic", "Anthropic"],
                       ["gemini", "Gemini"],
                     ] as Array<[LlmProtocol, string]>
@@ -246,7 +279,7 @@ export function OnboardingWizard({
                       },
                     }))
                   }
-                  placeholder="Base URL (如 https://api.example.com/v1)"
+                  placeholder="Base URL (https://api.example.com/v1)"
                 />
                 <input
                   className="obs-input mono"
@@ -263,7 +296,7 @@ export function OnboardingWizard({
                       },
                     }))
                   }
-                  placeholder="Model ID (如 gpt-4o-mini)"
+                  placeholder="Model ID (gpt-4o-mini)"
                 />
               </div>
             </>
@@ -277,8 +310,8 @@ export function OnboardingWizard({
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder={
                   activePreset.id === "custom_openai"
-                    ? "API Key（可选，无鉴权可留空）"
-                    : `输入 ${activePreset.name} API Key`
+                    ? msg.models.apiKeyPlaceholderCustom
+                    : msg.models.apiKeyPlaceholder(activeName)
                 }
               />
               <button
@@ -287,13 +320,13 @@ export function OnboardingWizard({
                 disabled={testing}
                 onClick={() => void handleSaveAndTest()}
               >
-                {testing ? "测试中..." : "保存并测试"}
+                {testing ? msg.models.testing : msg.onboarding.saveAndTest}
               </button>
             </div>
           ) : (
             <div className="control-row" style={{ marginTop: 6 }}>
               <span className="inline-ok mono">
-                免 Key · {activePreset.defaultBaseUrl}
+                {msg.models.keylessLocal} · {activePreset.defaultBaseUrl}
               </span>
               <button
                 type="button"
@@ -301,7 +334,7 @@ export function OnboardingWizard({
                 disabled={testing}
                 onClick={() => void handleSaveAndTest()}
               >
-                {testing ? "检测中..." : "检测连接"}
+                {testing ? msg.onboarding.checking : msg.onboarding.checkConn}
               </button>
             </div>
           )}
@@ -316,15 +349,19 @@ export function OnboardingWizard({
             </div>
           )}
           <div className="onboarding-footer">
-            <button type="button" className="btn-secondary" onClick={() => setStep(1)}>
-              ← 上一步
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setStep(1)}
+            >
+              {msg.onboarding.prev}
             </button>
             <button
               type="button"
               className="btn-primary"
               onClick={() => setStep(3)}
             >
-              下一步 →
+              {msg.onboarding.next}
             </button>
           </div>
         </div>
@@ -338,31 +375,37 @@ export function OnboardingWizard({
               className="exec-mode-card"
               onClick={() => void applyPersonaAndFinish("office_silent")}
             >
-              <span className="exec-mode-title">办公静音</span>
-              <span className="exec-mode-desc">浮窗静音 · 虚拟小窗 · Eco</span>
+              <span className="exec-mode-title">{msg.onboarding.officeTitle}</span>
+              <span className="exec-mode-desc">{msg.onboarding.officeDesc}</span>
             </button>
             <button
               type="button"
               className="exec-mode-card selected"
               onClick={() => void applyPersonaAndFinish("balanced")}
             >
-              <span className="exec-mode-title">全能均衡</span>
-              <span className="exec-mode-desc">智能跟随 · 自动切换 · Balanced</span>
+              <span className="exec-mode-title">
+                {msg.onboarding.balancedTitle}
+              </span>
+              <span className="exec-mode-desc">{msg.onboarding.balancedDesc}</span>
             </button>
             <button
               type="button"
               className="exec-mode-card"
               onClick={() => void applyPersonaAndFinish("home_voice")}
             >
-              <span className="exec-mode-title">沉浸语音</span>
-              <span className="exec-mode-desc">语音优先 · 全双工 · 自动切换</span>
+              <span className="exec-mode-title">{msg.onboarding.voiceTitle}</span>
+              <span className="exec-mode-desc">{msg.onboarding.voiceDesc}</span>
             </button>
           </div>
           <div className="onboarding-footer">
-            <button type="button" className="btn-secondary" onClick={() => setStep(2)}>
-              ← 上一步
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setStep(2)}
+            >
+              {msg.onboarding.prev}
             </button>
-            <span className="hint-text">点击预设完成</span>
+            <span className="hint-text">{msg.onboarding.clickToFinish}</span>
           </div>
         </div>
       )}

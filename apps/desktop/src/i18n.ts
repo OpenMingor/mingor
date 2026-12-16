@@ -1,0 +1,821 @@
+import type { AppLanguage, OrbState } from "@mingor/shared";
+
+export type ResolvedLocale = "zh-CN" | "en-US" | "ja-JP";
+
+export function resolveLocale(pref?: AppLanguage | string): ResolvedLocale {
+  if (pref === "zh-CN" || pref === "en-US" || pref === "ja-JP") {
+    return pref;
+  }
+  const nav =
+    typeof navigator !== "undefined" ? navigator.language.toLowerCase() : "zh";
+  if (nav.startsWith("zh")) return "zh-CN";
+  if (nav.startsWith("ja")) return "ja-JP";
+  return "en-US";
+}
+
+export interface UiMessages {
+  nav: {
+    overview: string;
+    models: string;
+    execution: string;
+    companion: string;
+    mcpSkills: string;
+    security: string;
+    onboardingBtn: string;
+  };
+  overview: {
+    title: string;
+    currentModel: string;
+    companionForm: string;
+    controlMode: string;
+    language: string;
+    langAuto: string;
+    micPerm: string;
+    screenPerm: string;
+    accessPerm: string;
+    ready: string;
+    onDemand: string;
+    granted: string;
+    optional: string;
+  };
+  models: {
+    title: string;
+    protocol: string;
+    protoOpenAi: string;
+    apiKeyOptional: string;
+    apiKeyPlaceholderCustom: string;
+    apiKeyPlaceholder: (name: string) => string;
+    save: string;
+    clear: string;
+    test: string;
+    testing: string;
+    keychainSaved: string;
+    notConfigured: string;
+    notConfiguredCustom: string;
+    keylessLocal: string;
+    decisionPlane: string;
+    dpAuto: string;
+    dpOff: string;
+    tokenBudget: string;
+    recentAudit: string;
+    viewAll: string;
+    noRecords: string;
+    regionDomestic: string;
+    regionLocal: string;
+    regionGlobal: string;
+    regionCustom: string;
+    customName: string;
+  };
+  execution: {
+    title: string;
+    openPip: string;
+    modeSection: string;
+    autoTitle: string;
+    autoDesc: string;
+    hostTitle: string;
+    hostDesc: string;
+    virtualTitle: string;
+    virtualDesc: string;
+    micTrigger: string;
+    ptt: string;
+    toggle: string;
+    continuous: string;
+    shortcuts: string;
+    scCommand: string;
+    scVoice: string;
+    scStop: string;
+  };
+  companion: {
+    title: string;
+    formSection: string;
+    auroraSkin: string;
+    eyeTracking: string;
+    audioResonance: string;
+    outputMode: string;
+    smartFollow: string;
+    voiceFirst: string;
+    silentHud: string;
+    idleSleep: string;
+    bargeIn: string;
+    previewSpeak: string;
+    previewPhrase: string;
+    livePreview: string;
+    moodLabels: Record<OrbState, string>;
+    sttEngine: string;
+    ttsEngine: string;
+    sttSystem: string;
+    ttsSystem: string;
+    sttKeyConfigured: string;
+    sttKeyPlaceholder: string;
+  };
+  mcp: {
+    title: string;
+    serverTitle: string;
+    namePlaceholder: string;
+    cmdPlaceholder: string;
+    argsPlaceholder: string;
+    add: string;
+    skillsTitle: string;
+    noSkills: string;
+    replay: string;
+    remove: string;
+  };
+  security: {
+    title: string;
+    blacklistTitle: string;
+    blacklistPlaceholder: string;
+    add: string;
+    auditTitle: string;
+    drillApproval: string;
+    refresh: string;
+    clear: string;
+    noAudit: string;
+  };
+  onboarding: {
+    title: (step: number) => string;
+    skip: string;
+    prev: string;
+    next: string;
+    saveAndTest: string;
+    checkConn: string;
+    checking: string;
+    clickToFinish: string;
+    officeTitle: string;
+    officeDesc: string;
+    balancedTitle: string;
+    balancedDesc: string;
+    voiceTitle: string;
+    voiceDesc: string;
+  };
+  orb: {
+    approvalBadge: string;
+    deny: string;
+    approve: string;
+    pin: string;
+    unpin: string;
+    copy: string;
+    close: string;
+    dockMicStart: string;
+    dockMicStop: string;
+    dockCommand: string;
+    dockPip: string;
+    dockSettings: string;
+    dockStop: string;
+    ctxForm: string;
+    ctxSilentOn: string;
+    ctxSilentOff: string;
+    ctxPrivacyOn: string;
+    ctxPrivacyOff: string;
+    ctxSettings: string;
+    listeningHint: string;
+    privacyLockedTitle: string;
+    privacyLockedBody: string;
+    silentEnabledBody: string;
+    smartFollowBody: string;
+    privacyOnBody: string;
+    privacyOffBody: string;
+    nativeAudioReadyTitle: string;
+    nativeAudioReadyBody: (secs: string) => string;
+    voiceTipTitle: string;
+    tooltip: string;
+  };
+  commandBar: {
+    placeholder: string;
+    defaultMode: string;
+    multiStep: string;
+    singleStep: string;
+    send: string;
+    sending: string;
+    close: string;
+  };
+  pip: {
+    titleClosed: string;
+    titleRunning: string;
+    titleTakeover: string;
+    takeOver: string;
+    handBack: string;
+    domPrune: string;
+    saveSkill: string;
+    hide: string;
+    close: string;
+    start: string;
+    go: string;
+    urlPlaceholder: string;
+    readyTitle: string;
+    readyDesc: string;
+    backToView: string;
+  };
+}
+
+const ZH_CN: UiMessages = {
+  nav: {
+    overview: "概览",
+    models: "模型与路由",
+    execution: "操控与小窗",
+    companion: "语音与灵体",
+    mcpSkills: "MCP 与技能",
+    security: "安全与审计",
+    onboardingBtn: "初始化引导",
+  },
+  overview: {
+    title: "概览",
+    currentModel: "当前模型",
+    companionForm: "灵体形象",
+    controlMode: "操控模式",
+    language: "界面语言",
+    langAuto: "跟随系统",
+    micPerm: "麦克风权限",
+    screenPerm: "屏幕录制权限",
+    accessPerm: "辅助功能权限",
+    ready: "已就绪",
+    onDemand: "按需授权",
+    granted: "已授权",
+    optional: "可选",
+  },
+  models: {
+    title: "模型与路由",
+    protocol: "接口协议",
+    protoOpenAi: "OpenAI 兼容",
+    apiKeyOptional: "API Key（可选）",
+    apiKeyPlaceholderCustom: "输入 API Key（无鉴权接口可留空）",
+    apiKeyPlaceholder: (name) => `输入 ${name} API Key`,
+    save: "保存",
+    clear: "清除",
+    test: "测试",
+    testing: "测速中...",
+    keychainSaved: "已加密存入钥匙串",
+    notConfigured: "未配置",
+    notConfiguredCustom: "未配置（无鉴权接口可留空）",
+    keylessLocal: "免 Key",
+    decisionPlane: "DecisionPlane 路由",
+    dpAuto: "自动",
+    dpOff: "关闭",
+    tokenBudget: "Token 预算",
+    recentAudit: "最近审计日志",
+    viewAll: "全部 →",
+    noRecords: "暂无记录",
+    regionDomestic: "国内",
+    regionLocal: "本地",
+    regionGlobal: "国际",
+    regionCustom: "自配",
+    customName: "自定义",
+  },
+  execution: {
+    title: "操控与小窗",
+    openPip: "打开小窗",
+    modeSection: "执行模式",
+    autoTitle: "自动切换",
+    autoDesc: "智能分流本机与小窗",
+    hostTitle: "仅本机原生",
+    hostDesc: "直接操控当前桌面",
+    virtualTitle: "仅虚拟小窗",
+    virtualDesc: "后台隔离，不抢鼠标",
+    micTrigger: "麦克风触发",
+    ptt: "按住说话",
+    toggle: "单击开关",
+    continuous: "全双工",
+    shortcuts: "全局快捷键",
+    scCommand: "⌘⇧Space 指令",
+    scVoice: "⌥Space 语音",
+    scStop: "2×ESC 急停",
+  },
+  companion: {
+    title: "语音与灵体",
+    formSection: "灵体形态",
+    auroraSkin: "流动极光球 (WebGL2)",
+    eyeTracking: "眼神追随",
+    audioResonance: "声波律动",
+    outputMode: "输出模式",
+    smartFollow: "智能跟随",
+    voiceFirst: "语音优先",
+    silentHud: "纯浮窗静音",
+    idleSleep: "久置闭眼打盹 (5m)",
+    bargeIn: "语音打断 (Barge-in)",
+    previewSpeak: "试听",
+    previewPhrase: "你好，我是明哥。",
+    livePreview: "实时预览",
+    moodLabels: {
+      idle: "待机",
+      listening: "聆听",
+      thinking: "思考",
+      acting: "执行",
+      waiting_approval: "审批",
+      privacy_locked: "休眠",
+    },
+    sttEngine: "语音识别 (STT)",
+    ttsEngine: "语音播报 (TTS)",
+    sttSystem: "系统免配置",
+    ttsSystem: "系统朗读",
+    sttKeyConfigured: "专用 STT Key 已配置",
+    sttKeyPlaceholder: "可选：专用 STT API Key",
+  },
+  mcp: {
+    title: "MCP 与技能",
+    serverTitle: "MCP 服务 (stdio)",
+    namePlaceholder: "名称 (如 filesystem)",
+    cmdPlaceholder: "命令 (如 npx)",
+    argsPlaceholder: "参数",
+    add: "添加",
+    skillsTitle: "技能缓存 (0-Token)",
+    noSkills: "暂无已存技能",
+    replay: "回放",
+    remove: "删除",
+  },
+  security: {
+    title: "安全与审计",
+    blacklistTitle: "隐私黑名单",
+    blacklistPlaceholder: "应用名 (如 WeChat / 1Password)",
+    add: "添加",
+    auditTitle: "操作审计",
+    drillApproval: "演练审批",
+    refresh: "刷新",
+    clear: "清空",
+    noAudit: "暂无审计记录",
+  },
+  onboarding: {
+    title: (step) => `初始化引导 (${step}/3)`,
+    skip: "跳过",
+    prev: "← 上一步",
+    next: "下一步 →",
+    saveAndTest: "保存并测试",
+    checkConn: "检测连接",
+    checking: "检测中...",
+    clickToFinish: "点击预设完成",
+    officeTitle: "办公静音",
+    officeDesc: "浮窗静音 · 虚拟小窗 · Eco",
+    balancedTitle: "全能均衡",
+    balancedDesc: "智能跟随 · 自动切换 · Balanced",
+    voiceTitle: "沉浸语音",
+    voiceDesc: "语音优先 · 全双工 · 自动切换",
+  },
+  orb: {
+    approvalBadge: "高危参数审批",
+    deny: "拒绝",
+    approve: "放行",
+    pin: "固定气泡",
+    unpin: "取消固定",
+    copy: "复制",
+    close: "关闭气泡",
+    dockMicStart: "实时语音 (Alt+Space)",
+    dockMicStop: "停止语音",
+    dockCommand: "快捷指令 (Cmd/Ctrl+Shift+Space)",
+    dockPip: "画中画虚拟浏览器",
+    dockSettings: "设置中心",
+    dockStop: "硬件急停 (2×ESC)",
+    ctxForm: "灵体形态",
+    ctxSilentOn: "切换纯浮窗静音",
+    ctxSilentOff: "恢复智能语音跟随",
+    ctxPrivacyOn: "隐私暂停（闭眼休眠）",
+    ctxPrivacyOff: "解除隐私休眠",
+    ctxSettings: "打开设置中心...",
+    listeningHint: "正在聆听你的声音...",
+    privacyLockedTitle: "隐私暂停中",
+    privacyLockedBody: "右键灵体可随时解除隐私锁定。",
+    silentEnabledBody: "已切换为「纯浮窗静音模式」。",
+    smartFollowBody: "已恢复「智能跟随输出模式」。",
+    privacyOnBody: "已进入隐私闭眼休眠，暂停感知。",
+    privacyOffBody: "已恢复常规待机状态。",
+    nativeAudioReadyTitle: "原生麦克风就绪",
+    nativeAudioReadyBody: (secs) =>
+      `✓ 原生麦克风与声波律动采集正常（已录 ${secs}s 16kHz WAV）。\n打开「设置 → 语音与灵体」，将 STT 切为 OpenAI / 硅基流动 SenseVoice / Groq 即可全链路语音对话。`,
+    voiceTipTitle: "语音提示",
+    tooltip: "单击语音 · 拖动移动 · 双击指令 · 右键菜单",
+  },
+  commandBar: {
+    placeholder: "输入指令或直接粘贴截图...（回车发送，Shift+回车换行）",
+    defaultMode: "默认",
+    multiStep: "✓ 多步自主",
+    singleStep: "单轮极速",
+    send: "发送 ↵",
+    sending: "发送中...",
+    close: "关闭 (ESC)",
+  },
+  pip: {
+    titleClosed: "虚拟浏览器",
+    titleRunning: "虚拟浏览器 · AI 运行中",
+    titleTakeover: "虚拟浏览器 · 人工接管中",
+    takeOver: "接管",
+    handBack: "交回 AI",
+    domPrune: "DOM 剪枝",
+    saveSkill: "存技能",
+    hide: "隐藏",
+    close: "关闭",
+    start: "启动",
+    go: "前往",
+    urlPlaceholder: "输入网址 (如 https://github.com/trending)...",
+    readyTitle: "画中画虚拟工作区已就绪",
+    readyDesc: "复用本机 Chrome/Edge 隔离运行，不抢占主屏鼠标。",
+    backToView: "返回画面",
+  },
+};
+
+const EN_US: UiMessages = {
+  nav: {
+    overview: "Overview",
+    models: "Models & Router",
+    execution: "Execution & PiP",
+    companion: "Voice & Companion",
+    mcpSkills: "MCP & Skills",
+    security: "Security & Audit",
+    onboardingBtn: "Setup Wizard",
+  },
+  overview: {
+    title: "Overview",
+    currentModel: "Active Model",
+    companionForm: "Companion",
+    controlMode: "Control Mode",
+    language: "Language",
+    langAuto: "Auto",
+    micPerm: "Microphone",
+    screenPerm: "Screen Recording",
+    accessPerm: "Accessibility",
+    ready: "Ready",
+    onDemand: "On Demand",
+    granted: "Granted",
+    optional: "Optional",
+  },
+  models: {
+    title: "Models & Router",
+    protocol: "Protocol",
+    protoOpenAi: "OpenAI Compatible",
+    apiKeyOptional: "API Key (Optional)",
+    apiKeyPlaceholderCustom: "API Key (optional for keyless endpoints)",
+    apiKeyPlaceholder: (name) => `Enter ${name} API Key`,
+    save: "Save",
+    clear: "Clear",
+    test: "Test",
+    testing: "Testing...",
+    keychainSaved: "Encrypted in Keychain",
+    notConfigured: "Not configured",
+    notConfiguredCustom: "Optional (keyless allowed)",
+    keylessLocal: "Keyless",
+    decisionPlane: "DecisionPlane",
+    dpAuto: "Auto",
+    dpOff: "Off",
+    tokenBudget: "Token Budget",
+    recentAudit: "Recent Audit",
+    viewAll: "All →",
+    noRecords: "No records",
+    regionDomestic: "CN",
+    regionLocal: "Local",
+    regionGlobal: "Global",
+    regionCustom: "Custom",
+    customName: "Custom",
+  },
+  execution: {
+    title: "Execution & PiP",
+    openPip: "Open PiP",
+    modeSection: "Execution Mode",
+    autoTitle: "Auto Switch",
+    autoDesc: "Route native & virtual automatically",
+    hostTitle: "Host Native",
+    hostDesc: "Control local desktop directly",
+    virtualTitle: "Virtual Stage PiP",
+    virtualDesc: "Isolated browser, never steals cursor",
+    micTrigger: "Mic Trigger",
+    ptt: "Push-to-Talk",
+    toggle: "Toggle",
+    continuous: "Continuous",
+    shortcuts: "Global Hotkeys",
+    scCommand: "⌘⇧Space Command",
+    scVoice: "⌥Space Voice",
+    scStop: "2×ESC Stop",
+  },
+  companion: {
+    title: "Voice & Companion",
+    formSection: "Companion Form",
+    auroraSkin: "Aurora Fluid (WebGL2)",
+    eyeTracking: "Eye Tracking",
+    audioResonance: "Audio Resonance",
+    outputMode: "Output Mode",
+    smartFollow: "Smart Follow",
+    voiceFirst: "Voice First",
+    silentHud: "Silent HUD",
+    idleSleep: "Idle Sleep (5m)",
+    bargeIn: "Barge-in Interruption",
+    previewSpeak: "Test Voice",
+    previewPhrase: "Hello, I am Mingor.",
+    livePreview: "Live Preview",
+    moodLabels: {
+      idle: "Idle",
+      listening: "Listening",
+      thinking: "Thinking",
+      acting: "Acting",
+      waiting_approval: "Approval",
+      privacy_locked: "Sleep",
+    },
+    sttEngine: "Speech-to-Text (STT)",
+    ttsEngine: "Text-to-Speech (TTS)",
+    sttSystem: "System",
+    ttsSystem: "System",
+    sttKeyConfigured: "Dedicated STT Key saved",
+    sttKeyPlaceholder: "Optional: Dedicated STT API Key",
+  },
+  mcp: {
+    title: "MCP & Skills",
+    serverTitle: "MCP Server (stdio)",
+    namePlaceholder: "Name (e.g. filesystem)",
+    cmdPlaceholder: "Command (e.g. npx)",
+    argsPlaceholder: "Args",
+    add: "Add",
+    skillsTitle: "Cached Skills (0-Token)",
+    noSkills: "No cached skills",
+    replay: "Replay",
+    remove: "Delete",
+  },
+  security: {
+    title: "Security & Audit",
+    blacklistTitle: "Privacy Blacklist",
+    blacklistPlaceholder: "App name (e.g. 1Password)",
+    add: "Add",
+    auditTitle: "Action Audit",
+    drillApproval: "Test Approval",
+    refresh: "Refresh",
+    clear: "Clear",
+    noAudit: "No audit logs",
+  },
+  onboarding: {
+    title: (step) => `Setup (${step}/3)`,
+    skip: "Skip",
+    prev: "← Back",
+    next: "Next →",
+    saveAndTest: "Save & Test",
+    checkConn: "Check",
+    checking: "Checking...",
+    clickToFinish: "Pick a preset to finish",
+    officeTitle: "Quiet Office",
+    officeDesc: "Silent HUD · Virtual PiP · Eco",
+    balancedTitle: "Balanced",
+    balancedDesc: "Smart Follow · Auto · Balanced",
+    voiceTitle: "Voice First",
+    voiceDesc: "Voice First · Continuous · Auto",
+  },
+  orb: {
+    approvalBadge: "Approval Required",
+    deny: "Deny",
+    approve: "Approve",
+    pin: "Pin",
+    unpin: "Unpin",
+    copy: "Copy",
+    close: "Close",
+    dockMicStart: "Voice (Alt+Space)",
+    dockMicStop: "Stop Voice",
+    dockCommand: "Command Bar (Cmd/Ctrl+Shift+Space)",
+    dockPip: "Virtual Browser PiP",
+    dockSettings: "Settings",
+    dockStop: "Emergency Stop (2×ESC)",
+    ctxForm: "Companion Form",
+    ctxSilentOn: "Switch to Silent HUD",
+    ctxSilentOff: "Restore Smart Follow",
+    ctxPrivacyOn: "Privacy Sleep",
+    ctxPrivacyOff: "Unlock Privacy",
+    ctxSettings: "Open Settings...",
+    listeningHint: "Listening...",
+    privacyLockedTitle: "Privacy Locked",
+    privacyLockedBody: "Right-click companion to unlock.",
+    silentEnabledBody: "Switched to Silent HUD mode.",
+    smartFollowBody: "Restored Smart Follow output.",
+    privacyOnBody: "Privacy sleep enabled.",
+    privacyOffBody: "Returned to Idle.",
+    nativeAudioReadyTitle: "Native Mic Ready",
+    nativeAudioReadyBody: (secs) =>
+      `✓ Native mic & spectrum verified (${secs}s 16kHz WAV).\nOpen Settings → Voice & Companion and switch STT to OpenAI / SenseVoice / Groq for full voice chat.`,
+    voiceTipTitle: "Voice Notice",
+    tooltip: "Click to talk · Drag to move · Double-click command · Right-click menu",
+  },
+  commandBar: {
+    placeholder: "Ask Mingor or paste a screenshot... (Enter to send)",
+    defaultMode: "Default",
+    multiStep: "✓ Autonomous",
+    singleStep: "Fast",
+    send: "Send ↵",
+    sending: "Sending...",
+    close: "Close (ESC)",
+  },
+  pip: {
+    titleClosed: "Virtual Browser",
+    titleRunning: "Virtual Browser · Agent Running",
+    titleTakeover: "Virtual Browser · Take Over",
+    takeOver: "Take Over",
+    handBack: "Hand Back",
+    domPrune: "DOM Tree",
+    saveSkill: "Save Skill",
+    hide: "Hide",
+    close: "Close",
+    start: "Start",
+    go: "Go",
+    urlPlaceholder: "Enter URL (e.g. https://github.com/trending)...",
+    readyTitle: "Virtual Stage Ready",
+    readyDesc: "Isolated Chrome/Edge browser that never steals your cursor.",
+    backToView: "Live View",
+  },
+};
+
+const JA_JP: UiMessages = {
+  nav: {
+    overview: "概要",
+    models: "モデルとルーティング",
+    execution: "操作と仮想ウィンドウ",
+    companion: "音声とコンパニオン",
+    mcpSkills: "MCP とスキル",
+    security: "セキュリティと監査",
+    onboardingBtn: "初期設定",
+  },
+  overview: {
+    title: "概要",
+    currentModel: "使用中のモデル",
+    companionForm: "コンパニオン",
+    controlMode: "操作モード",
+    language: "表示言語",
+    langAuto: "自動",
+    micPerm: "マイク権限",
+    screenPerm: "画面収録",
+    accessPerm: "アクセシビリティ",
+    ready: "準備完了",
+    onDemand: "必要時許可",
+    granted: "許可済み",
+    optional: "任意",
+  },
+  models: {
+    title: "モデルとルーティング",
+    protocol: "プロトコル",
+    protoOpenAi: "OpenAI 互換",
+    apiKeyOptional: "API Key（任意）",
+    apiKeyPlaceholderCustom: "API Key（認証不要なら空欄可）",
+    apiKeyPlaceholder: (name) => `${name} API Key を入力`,
+    save: "保存",
+    clear: "削除",
+    test: "テスト",
+    testing: "テスト中...",
+    keychainSaved: "キーチェーン保存済み",
+    notConfigured: "未設定",
+    notConfiguredCustom: "未設定（認証不要なら空欄可）",
+    keylessLocal: "キー不要",
+    decisionPlane: "DecisionPlane",
+    dpAuto: "自動",
+    dpOff: "オフ",
+    tokenBudget: "トークン予算",
+    recentAudit: "最近の監査ログ",
+    viewAll: "すべて →",
+    noRecords: "記録なし",
+    regionDomestic: "中国",
+    regionLocal: "ローカル",
+    regionGlobal: "グローバル",
+    regionCustom: "カスタム",
+    customName: "カスタム",
+  },
+  execution: {
+    title: "操作と仮想ウィンドウ",
+    openPip: "PiP を開く",
+    modeSection: "実行モード",
+    autoTitle: "自動切替",
+    autoDesc: "ネイティブと仮想を自動選択",
+    hostTitle: "ホストネイティブ",
+    hostDesc: "デスクトップを直接操作",
+    virtualTitle: "仮想ステージ PiP",
+    virtualDesc: "マウスを奪わず独立実行",
+    micTrigger: "マイクトリガー",
+    ptt: "長押し通話",
+    toggle: "クリック切替",
+    continuous: "常時対話",
+    shortcuts: "ショートカット",
+    scCommand: "⌘⇧Space コマンド",
+    scVoice: "⌥Space 音声",
+    scStop: "2×ESC 緊急停止",
+  },
+  companion: {
+    title: "音声とコンパニオン",
+    formSection: "外観スタイル",
+    auroraSkin: "Aurora Fluid (WebGL2)",
+    eyeTracking: "視線追従",
+    audioResonance: "音声波紋連動",
+    outputMode: "出力モード",
+    smartFollow: "スマート追従",
+    voiceFirst: "音声優先",
+    silentHud: "静音 HUD",
+    idleSleep: "待機スリープ (5分)",
+    bargeIn: "割り込み発話",
+    previewSpeak: "試聴",
+    previewPhrase: "こんにちは、Mingor です。",
+    livePreview: "ライブプレビュー",
+    moodLabels: {
+      idle: "待機",
+      listening: "聴取",
+      thinking: "思考",
+      acting: "実行",
+      waiting_approval: "承認",
+      privacy_locked: "休止",
+    },
+    sttEngine: "音声認識 (STT)",
+    ttsEngine: "音声合成 (TTS)",
+    sttSystem: "システム",
+    ttsSystem: "システム",
+    sttKeyConfigured: "専用 STT キー保存済み",
+    sttKeyPlaceholder: "任意：専用 STT API Key",
+  },
+  mcp: {
+    title: "MCP とスキル",
+    serverTitle: "MCP サーバー (stdio)",
+    namePlaceholder: "名前 (例: filesystem)",
+    cmdPlaceholder: "コマンド (例: npx)",
+    argsPlaceholder: "引数",
+    add: "追加",
+    skillsTitle: "スキルキャッシュ (0-Token)",
+    noSkills: "保存済みスキルなし",
+    replay: "再生",
+    remove: "削除",
+  },
+  security: {
+    title: "セキュリティと監査",
+    blacklistTitle: "プライバシー保護対象",
+    blacklistPlaceholder: "アプリ名 (例: 1Password)",
+    add: "追加",
+    auditTitle: "操作監査ログ",
+    drillApproval: "承認テスト",
+    refresh: "更新",
+    clear: "消去",
+    noAudit: "監査ログなし",
+  },
+  onboarding: {
+    title: (step) => `初期設定 (${step}/3)`,
+    skip: "スキップ",
+    prev: "← 戻る",
+    next: "次へ →",
+    saveAndTest: "保存してテスト",
+    checkConn: "接続確認",
+    checking: "確認中...",
+    clickToFinish: "プリセットを選択して完了",
+    officeTitle: "静音オフィス",
+    officeDesc: "静音 HUD · 仮想 PiP · Eco",
+    balancedTitle: "バランス",
+    balancedDesc: "スマート追従 · 自動 · Balanced",
+    voiceTitle: "音声中心",
+    voiceDesc: "音声優先 · 常時対話 · 自動",
+  },
+  orb: {
+    approvalBadge: "操作承認",
+    deny: "拒否",
+    approve: "許可",
+    pin: "固定",
+    unpin: "固定解除",
+    copy: "コピー",
+    close: "閉じる",
+    dockMicStart: "音声入力 (Alt+Space)",
+    dockMicStop: "停止",
+    dockCommand: "コマンドバー (Cmd/Ctrl+Shift+Space)",
+    dockPip: "仮想ブラウザ PiP",
+    dockSettings: "設定",
+    dockStop: "緊急停止 (2×ESC)",
+    ctxForm: "外観切替",
+    ctxSilentOn: "静音 HUD に切替",
+    ctxSilentOff: "スマート追従に戻す",
+    ctxPrivacyOn: "プライバシースリープ",
+    ctxPrivacyOff: "プライバシー解除",
+    ctxSettings: "設定を開く...",
+    listeningHint: "聞き取り中...",
+    privacyLockedTitle: "プライバシー保護中",
+    privacyLockedBody: "右クリックでいつでも解除できます。",
+    silentEnabledBody: "静音 HUD モードに切り替えました。",
+    smartFollowBody: "スマート追従に戻しました。",
+    privacyOnBody: "スリープ状態にしました。",
+    privacyOffBody: "待機状態に戻りました。",
+    nativeAudioReadyTitle: "ネイティブマイク準備完了",
+    nativeAudioReadyBody: (secs) =>
+      `✓ ネイティブマイク収音OK（${secs}秒 16kHz WAV）。\n「設定 → 音声とコンパニオン」で STT を OpenAI / SenseVoice / Groq に切り替えると音声対話が使えます。`,
+    voiceTipTitle: "音声通知",
+    tooltip: "クリックで音声 · ドラッグで移動 · ダブルクリックで入力 · 右クリックメニュー",
+  },
+  commandBar: {
+    placeholder: "指示を入力または画像を貼り付け... (Enter で送信)",
+    defaultMode: "標準",
+    multiStep: "✓ 自律実行",
+    singleStep: "高速単発",
+    send: "送信 ↵",
+    sending: "送信中...",
+    close: "閉じる (ESC)",
+  },
+  pip: {
+    titleClosed: "仮想ブラウザ",
+    titleRunning: "仮想ブラウザ · AI 実行中",
+    titleTakeover: "仮想ブラウザ · 手動操作中",
+    takeOver: "手動操作",
+    handBack: "AI に戻す",
+    domPrune: "DOM 構造",
+    saveSkill: "スキル保存",
+    hide: "隠す",
+    close: "閉じる",
+    start: "起動",
+    go: "移動",
+    urlPlaceholder: "URL を入力...",
+    readyTitle: "仮想ブラウザ準備完了",
+    readyDesc: "カーソルを奪わず独立して動作します。",
+    backToView: "画面へ戻る",
+  },
+};
+
+export function getMessages(pref?: AppLanguage | string): UiMessages {
+  const locale = resolveLocale(pref);
+  if (locale === "en-US") return EN_US;
+  if (locale === "ja-JP") return JA_JP;
+  return ZH_CN;
+}

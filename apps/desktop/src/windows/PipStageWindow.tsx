@@ -1,8 +1,16 @@
-import React, { useEffect, useState } from "react";
-import type { PipControlState, PrunedDomSnapshot } from "@mingor/shared";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  createDefaultConfig,
+  type MingorConfig,
+  type PipControlState,
+  type PrunedDomSnapshot,
+} from "@mingor/shared";
+import { getMessages } from "../i18n";
 import {
   hideDesktopWindow,
+  listenConfigUpdated,
   listenPipFrame,
+  loadAppConfig,
   pipCaptureSnapshot,
   pipNavigate,
   pipSendInput,
@@ -13,17 +21,23 @@ import {
 } from "../bridge";
 
 export function PipStageWindow(): React.ReactElement {
+  const [config, setConfig] = useState<MingorConfig>(() => createDefaultConfig());
   const [pipState, setPipState] = useState<PipControlState>("closed");
   const [urlInput, setUrlInput] = useState("https://example.com");
   const [currentUrl, setCurrentUrl] = useState("about:blank");
   const [frameB64, setFrameB64] = useState<string>("");
-  const [statusMsg, setStatusMsg] = useState<string>(
-    "点击「启动小窗」拉起隔离虚拟浏览器（复用本机 Chrome/Edge，绝不抢占主屏鼠标）",
-  );
+  const [statusMsg, setStatusMsg] = useState<string>("");
   const [snapshot, setSnapshot] = useState<PrunedDomSnapshot | null>(null);
   const [showSnapshot, setShowSnapshot] = useState(false);
 
+  const msg = useMemo(() => getMessages(config.language), [config.language]);
+
   useEffect(() => {
+    void loadAppConfig().then(setConfig).catch(() => {});
+    let unlistenCfg: (() => void) | null = null;
+    void listenConfigUpdated(setConfig).then((fn) => {
+      unlistenCfg = fn;
+    });
     let unlisten: (() => void) | null = null;
     void listenPipFrame((evt) => {
       setPipState(evt.state);
@@ -39,6 +53,7 @@ export function PipStageWindow(): React.ReactElement {
     });
     return () => {
       unlisten?.();
+      unlistenCfg?.();
     };
   }, []);
 
@@ -154,10 +169,10 @@ export function PipStageWindow(): React.ReactElement {
           <span className={`pip-dot ${pipState}`} />
           <span className="pip-title">
             {isTakeover
-              ? "Virtual Browser · Take Over Active"
+              ? msg.pip.titleTakeover
               : pipState === "agent_running"
-                ? "Virtual Browser · Agent Running"
-                : "Virtual Browser"}
+                ? msg.pip.titleRunning
+                : msg.pip.titleClosed}
           </span>
         </div>
         <div className="pip-controls">
@@ -167,7 +182,7 @@ export function PipStageWindow(): React.ReactElement {
             disabled={pipState === "closed"}
             onClick={() => void handleToggleTakeover()}
           >
-            {isTakeover ? "交回 Agent" : "Take Over"}
+            {isTakeover ? msg.pip.handBack : msg.pip.takeOver}
           </button>
           <button
             type="button"
@@ -175,22 +190,21 @@ export function PipStageWindow(): React.ReactElement {
             disabled={pipState === "closed"}
             onClick={() => void handleCaptureDom()}
           >
-            DOM 剪枝
+            {msg.pip.domPrune}
           </button>
           <button
             type="button"
             className="mini-btn"
             disabled={pipState === "closed"}
             onClick={() => void handleSaveAsSkill()}
-            title="沉淀为 0 Token 确定性技能"
           >
-            存技能
+            {msg.pip.saveSkill}
           </button>
           <button
             type="button"
             className="mini-btn"
             onClick={() => void hideDesktopWindow("pip-stage")}
-            title="隐藏小窗（后台保持运行）"
+            title={msg.pip.hide}
           >
             —
           </button>
@@ -202,7 +216,7 @@ export function PipStageWindow(): React.ReactElement {
               setFrameB64("");
               void pipStop();
             }}
-            title="关闭虚拟浏览器"
+            title={msg.pip.close}
           >
             ×
           </button>
@@ -213,10 +227,10 @@ export function PipStageWindow(): React.ReactElement {
         <input
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
-          placeholder="输入网址（如 https://github.com/trending）..."
+          placeholder={msg.pip.urlPlaceholder}
         />
         <button type="submit" className="mini-btn active">
-          {pipState === "closed" ? "启动小窗" : "前往"}
+          {pipState === "closed" ? msg.pip.start : msg.pip.go}
         </button>
       </form>
 
@@ -224,14 +238,14 @@ export function PipStageWindow(): React.ReactElement {
         <div className="pip-snapshot-view">
           <div className="pip-snapshot-bar">
             <span>
-              剪枝语义树（{snapshot.nodes.length} 节点 · ~{snapshot.estimatedTokens} Token）
+              {snapshot.nodes.length} nodes · ~{snapshot.estimatedTokens} tok
             </span>
             <button
               type="button"
               className="mini-btn"
               onClick={() => setShowSnapshot(false)}
             >
-              返回画面
+              {msg.pip.backToView}
             </button>
           </div>
           <pre>{snapshot.compactPromptText}</pre>
@@ -252,14 +266,14 @@ export function PipStageWindow(): React.ReactElement {
             />
           ) : (
             <div className="pip-placeholder">
-              <div className="pip-placeholder-title">画中画虚拟工作区已就绪</div>
-              <p>{statusMsg}</p>
+              <div className="pip-placeholder-title">{msg.pip.readyTitle}</div>
+              <p>{statusMsg || msg.pip.readyDesc}</p>
             </div>
           )}
         </div>
       )}
 
-      <div className="pip-footer">{statusMsg}</div>
+      <div className="pip-footer">{statusMsg || msg.pip.readyDesc}</div>
     </div>
   );
 }

@@ -17,6 +17,7 @@ describe("@mingor/shared schemas", () => {
     const cfg = createDefaultConfig();
     const parsed = MingorConfigSchema.parse(cfg);
     expect(parsed.micTriggerMode).toBe("push_to_talk");
+    expect(parsed.language).toBe("auto");
     expect(parsed.executionMode).toBe("auto");
     expect(parsed.outputMode).toBe("smart_follow");
     expect(parsed.orbThemeId).toBe("mist-wisp");
