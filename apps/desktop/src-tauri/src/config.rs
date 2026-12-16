@@ -128,6 +128,10 @@ fn default_language() -> String {
     "auto".into()
 }
 
+fn default_approval_policy() -> String {
+    "always_ask".into()
+}
+
 /// Non-secret local preferences persisted under user config directory.
 /// API keys are strictly forbidden here and stored exclusively via `security::secret_store`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +143,8 @@ pub struct MingorConfig {
     pub language: String,
     pub output_mode: String,
     pub execution_mode: String,
+    #[serde(default = "default_approval_policy")]
+    pub action_approval_policy: String,
     pub mic_trigger_mode: String,
     pub orb_theme_id: String,
     pub orb_size_px: u32,
@@ -160,6 +166,7 @@ impl Default for MingorConfig {
             language: "auto".into(),
             output_mode: "smart_follow".into(),
             execution_mode: "auto".into(),
+            action_approval_policy: default_approval_policy(),
             mic_trigger_mode: "push_to_talk".into(),
             orb_theme_id: "mist-wisp".into(),
             orb_size_px: 76,

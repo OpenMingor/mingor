@@ -38,6 +38,9 @@ export const ExecutionModeSchema = z.enum([
 ]);
 export type ExecutionMode = z.infer<typeof ExecutionModeSchema>;
 
+export const ActionApprovalPolicySchema = z.enum(["always_ask", "auto_allow"]);
+export type ActionApprovalPolicy = z.infer<typeof ActionApprovalPolicySchema>;
+
 export const MicTriggerModeSchema = z.enum([
   "push_to_talk",
   "toggle",
@@ -119,6 +122,7 @@ export const MingorConfigSchema = z.object({
   language: AppLanguageSchema.default("auto"),
   outputMode: OutputModeSchema,
   executionMode: ExecutionModeSchema,
+  actionApprovalPolicy: ActionApprovalPolicySchema.default("always_ask"),
   micTriggerMode: MicTriggerModeSchema,
   orbThemeId: z.string().min(1),
   orbSizePx: z.number().int().min(44).max(128),
@@ -181,6 +185,7 @@ export function createDefaultConfig(): MingorConfig {
     language: "auto",
     outputMode: "smart_follow",
     executionMode: "auto",
+    actionApprovalPolicy: "always_ask",
     micTriggerMode: "push_to_talk",
     orbThemeId: "mist-wisp",
     orbSizePx: 76,

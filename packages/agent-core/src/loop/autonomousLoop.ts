@@ -242,6 +242,8 @@ export class AutonomousAgentLoop {
     const recordedSkillSteps: SkillStep[] = [];
     const steeringNotes: string[] = [];
 
+    const autoAllowMutating = config.actionApprovalPolicy === "auto_allow";
+
     let finalText = "";
     let stepCounter = 0;
 
@@ -390,6 +392,7 @@ export class AutonomousAgentLoop {
           },
           recordedSkillSteps,
           options.hostDesktopInvoker,
+          autoAllowMutating,
         );
 
         emit({
@@ -477,7 +480,15 @@ export class AutonomousAgentLoop {
     onApprovalRequired: (req: ApprovalRequest) => void,
     recordedSkillSteps: SkillStep[],
     hostDesktopInvoker?: HostDesktopActionInvoker,
+    autoAllowMutating = false,
   ) {
+    const execCtx = {
+      turnId,
+      onApprovalRequired,
+      approvalTimeoutMs,
+      autoAllowMutating,
+    };
+
     if (act.tool.startsWith("desktop.")) {
       const desktopAction = act.tool.slice("desktop.".length);
       return this.toolExecutor.execute(
@@ -498,7 +509,7 @@ export class AutonomousAgentLoop {
           }
           return res.output;
         },
-        { turnId, onApprovalRequired, approvalTimeoutMs },
+        execCtx,
       );
     }
 
@@ -517,7 +528,7 @@ export class AutonomousAgentLoop {
           }
           return `Navigated virtual browser to ${url}`;
         },
-        { turnId, onApprovalRequired, approvalTimeoutMs },
+        execCtx,
       );
     }
 
@@ -528,7 +539,7 @@ export class AutonomousAgentLoop {
           const snap = await this.browserPip.capturePrunedDomSnapshot();
           return snap.compactPromptText;
         },
-        { turnId, onApprovalRequired, approvalTimeoutMs },
+        execCtx,
       );
     }
 
@@ -542,7 +553,7 @@ export class AutonomousAgentLoop {
           recordedSkillSteps.push({ kind: "browser_click", selector });
           return `Clicked ${selector}`;
         },
-        { turnId, onApprovalRequired, approvalTimeoutMs },
+        execCtx,
       );
     }
 
@@ -567,14 +578,10 @@ export class AutonomousAgentLoop {
           });
           return `Typed into ${selector}`;
         },
-        { turnId, onApprovalRequired, approvalTimeoutMs },
+        execCtx,
       );
     }
 
-    return this.toolExecutor.runBuiltinTool(act.tool, act.params, {
-      turnId,
-      onApprovalRequired,
-      approvalTimeoutMs,
-    });
+    return this.toolExecutor.runBuiltinTool(act.tool, act.params, execCtx);
   }
 }

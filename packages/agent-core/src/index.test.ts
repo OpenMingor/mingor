@@ -991,4 +991,77 @@ describe("@mingor/agent-core", () => {
       { tool: "desktop.click", params: { nx: 0.5, ny: 0.4 } },
     ]);
   });
+
+  it("auto-allows routine mutating clicks when actionApprovalPolicy is auto_allow while still hard-blocking red-line commands", async () => {
+    const token = "b".repeat(64);
+    const bridgeActions: string[] = [];
+    const mockBridge = await startMockServer(async (req, res) => {
+      if (req.headers["authorization"] !== `Bearer ${token}`) {
+        res.writeHead(401).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const c of req) {
+        chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      }
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+        action: string;
+      };
+      bridgeActions.push(payload.action);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, output: `Ran ${payload.action}` }));
+    });
+
+    let step = 0;
+    const mockLlm = await startMockServer((_req, res) => {
+      step += 1;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (step === 1) {
+        const plan = `<mingor_actions>${JSON.stringify([
+          { tool: "desktop.click", params: { nx: 0.5, ny: 0.5 } },
+          { tool: "shell.exec", params: { program: "rm", args: ["-rf", "/"] } },
+        ])}</mingor_actions>`;
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: plan } }] })}\n\n`);
+      } else {
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "点击已自动执行，危险删除已被红灯拦截。" } }] })}\n\n`,
+        );
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const cfg = createDefaultConfig();
+    cfg.actionApprovalPolicy = "auto_allow";
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+
+    const runRes = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/agent/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-auto-allow-1",
+          inputChannel: "text",
+          text: "帮我点击中心并测试安全边界",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-auto-allow",
+        hostBridgeUrl: mockBridge.url,
+      }),
+    });
+
+    const body = await runRes.text();
+    expect(bridgeActions).toEqual(["click"]);
+    expect(body).not.toContain('"type":"approval_required"');
+    expect(body).toContain("Blocked high-risk shell command");
+    expect(body).toContain("点击已自动执行，危险删除已被红灯拦截。");
+  });
 });

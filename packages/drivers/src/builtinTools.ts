@@ -17,6 +17,12 @@ export interface ToolExecutionContext {
   turnId?: string;
   onApprovalRequired?: (request: ApprovalRequest) => void;
   approvalTimeoutMs?: number;
+  /**
+   * When true (`actionApprovalPolicy === "auto_allow"`), Level 2 mutating tools
+   * run without blocking for a confirmation popover. Level 3 `forbidden` rules
+   * are STILL hard-blocked unconditionally.
+   */
+  autoAllowMutating?: boolean;
 }
 
 export interface ToolExecutionOutcome {
@@ -71,7 +77,11 @@ export class GuardedToolExecutor {
     }
 
     let decision: ToolExecutionOutcome["decision"] = "auto_allowed";
-    if (evalRes.requiresApproval && evalRes.approvalRequest) {
+    if (
+      evalRes.requiresApproval &&
+      evalRes.approvalRequest &&
+      !ctx.autoAllowMutating
+    ) {
       const approvalPromise = this.approvalGate.requestApproval(
         evalRes.approvalRequest,
         ctx.approvalTimeoutMs ?? 60_000,
