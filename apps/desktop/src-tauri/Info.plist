@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Mingor 需要访问麦克风以进行实时语音对话、音频频谱极光球驱动与毫秒级语音打断。</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Mingor 仅在您发起屏幕感知指令或本机操控时按需采集画面，并自动避开隐私黑名单应用。</string>
+  <key>NSAccessibilityUsageDescription</key>
+  <string>Mingor 需要辅助功能权限以极速读取前台应用控件树并执行您授权的桌面操作。</string>
+</dict>
+</plist>

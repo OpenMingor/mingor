@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod config;
 pub mod platform;
 pub mod security;
@@ -10,6 +11,7 @@ use std::sync::{Arc, RwLock};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+use audio::{NativeAudioEngine, NativeRecordingResult};
 use config::{
     config_file_path, load_config_from_path, save_config_to_path, MingorConfig, ModelProfile,
 };
@@ -37,6 +39,7 @@ const KNOWN_PROVIDERS: &[&str] = &[
 pub struct AppRuntimeState {
     pub platform: Arc<dyn DesktopPlatform>,
     pub kill_switch: Arc<KillSwitch>,
+    pub audio: Arc<NativeAudioEngine>,
     pub session_token: String,
     pub sidecar: Arc<SidecarManager>,
     pub config: RwLock<MingorConfig>,
@@ -241,6 +244,21 @@ fn load_voice_key_or_default(
         return Ok(None);
     }
     security::secret_store::load_api_key(default_provider)
+}
+
+#[tauri::command]
+fn start_native_mic(app: AppHandle, state: State<'_, AppRuntimeState>) -> Result<(), String> {
+    let threshold = state
+        .config
+        .read()
+        .map(|c| c.voice_engine.vad_energy_threshold as f32)
+        .unwrap_or(0.035);
+    state.audio.start_recording(app, threshold)
+}
+
+#[tauri::command]
+fn stop_native_mic(state: State<'_, AppRuntimeState>) -> Result<NativeRecordingResult, String> {
+    state.audio.stop_recording()
 }
 
 #[tauri::command]
@@ -924,6 +942,7 @@ pub fn run() {
     let runtime = AppRuntimeState {
         platform: platform::create_desktop_platform(),
         kill_switch: Arc::new(KillSwitch::new()),
+        audio: Arc::new(NativeAudioEngine::new()),
         sidecar: Arc::new(SidecarManager::new(session_token.clone())),
         session_token,
         config: RwLock::new(initial_cfg),
@@ -1027,6 +1046,8 @@ pub fn run() {
             delete_provider_secret,
             list_configured_providers,
             test_provider_connection,
+            start_native_mic,
+            stop_native_mic,
             transcribe_voice,
             synthesize_voice,
             launch_local_app,

@@ -23,6 +23,8 @@ thiserror = "2"
 rand = "0.9"
 keyring = "3"
 dirs = "6"
+cpal = "0.15"
+base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 tokio = { version = "1", features = ["sync", "time", "process", "io-util"] }
 futures-util = "0.3"
