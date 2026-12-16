@@ -116,7 +116,10 @@ mod native_cg {
             key_callbacks: *const c_void,
             value_callbacks: *const c_void,
         ) -> *const c_void;
+        pub static kCFTypeDictionaryKeyCallBacks: c_void;
+        pub static kCFTypeDictionaryValueCallBacks: c_void;
         pub static kCFBooleanTrue: *const c_void;
+        pub static kCFBooleanFalse: *const c_void;
         pub fn CFRetain(cf: *const c_void) -> *const c_void;
         pub fn CFRelease(cf: *const c_void);
     }
@@ -162,6 +165,7 @@ mod native_cg {
     extern "C" {
         pub fn AXIsProcessTrusted() -> bool;
         pub fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
+        pub static kAXTrustedCheckOptionPrompt: *const c_void;
         pub fn AXUIElementCreateApplication(pid: i32) -> *const c_void;
         pub fn AXUIElementCopyAttributeValue(
             element: *const c_void,
@@ -212,24 +216,33 @@ mod native_cg {
         }
     }
 
-    pub fn request_accessibility_prompt() {
-        let Some(key) = cf_str("AXTrustedCheckOptionPrompt") else {
-            return;
-        };
+    pub fn check_accessibility_with_options(prompt: bool) -> bool {
         unsafe {
-            let keys = [key.as_ptr()];
-            let values = [kCFBooleanTrue];
+            let keys = [kAXTrustedCheckOptionPrompt];
+            let values = [if prompt {
+                kCFBooleanTrue
+            } else {
+                kCFBooleanFalse
+            }];
+            let key_cbs = &raw const kCFTypeDictionaryKeyCallBacks;
+            let val_cbs = &raw const kCFTypeDictionaryValueCallBacks;
             if let Some(opts) = OwnedCf::from_raw(CFDictionaryCreate(
                 std::ptr::null(),
                 keys.as_ptr(),
                 values.as_ptr(),
                 1,
-                std::ptr::null(),
-                std::ptr::null(),
+                key_cbs,
+                val_cbs,
             )) {
-                let _ = AXIsProcessTrustedWithOptions(opts.as_ptr());
+                AXIsProcessTrustedWithOptions(opts.as_ptr())
+            } else {
+                AXIsProcessTrusted()
             }
         }
+    }
+
+    pub fn request_accessibility_prompt() {
+        let _ = check_accessibility_with_options(true);
     }
 
     pub struct OwnedCf(*const c_void);
@@ -1404,6 +1417,11 @@ mod tests {
         assert!(detailed
             .iter()
             .all(|p| p.requires_os_grant && p.can_open_settings));
+
+        // Verify CFDictionaryCreate + AXIsProcessTrustedWithOptions FFI path never crashes
+        let ax_direct = native_cg::has_accessibility_permission();
+        let ax_opts = native_cg::check_accessibility_with_options(false);
+        assert_eq!(ax_direct, ax_opts);
 
         let (cx, cy) = platform
             .get_cursor_position()
