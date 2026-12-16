@@ -154,20 +154,20 @@ export function PipStageWindow(): React.ReactElement {
           <span className={`pip-dot ${pipState}`} />
           <span className="pip-title">
             {isTakeover
-              ? "人工接管中（直接点击/打字）"
+              ? "Virtual Browser · Take Over Active"
               : pipState === "agent_running"
-                ? "虚拟小窗 · AI 后台运行"
-                : "Mingor 画中画虚拟浏览器"}
+                ? "Virtual Browser · Agent Running"
+                : "Virtual Browser"}
           </span>
         </div>
         <div className="pip-controls">
           <button
             type="button"
-            className={`mini-btn ${isTakeover ? "active" : ""}`}
+            className={`mini-btn ${isTakeover ? "active" : "amber"}`}
             disabled={pipState === "closed"}
             onClick={() => void handleToggleTakeover()}
           >
-            {isTakeover ? "交回 Agent" : "接管 (Take Over)"}
+            {isTakeover ? "交回 Agent" : "Take Over"}
           </button>
           <button
             type="button"

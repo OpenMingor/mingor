@@ -14,10 +14,22 @@ import {
   type MicTriggerMode,
   type MingorConfig,
   type MingorSkill,
+  type OrbState,
   type OutputMode,
   type SttMode,
   type TtsMode,
 } from "@mingor/shared";
+import { CompanionCanvas } from "../components/CompanionCanvas";
+import {
+  BrandWispMark,
+  HomeOverviewIcon,
+  LockIcon,
+  PipIcon,
+  PuzzleSkillsIcon,
+  RouterGridIcon,
+  ShieldAuditIcon,
+  VoiceWaveIcon,
+} from "../components/Icons";
 import { StreamingSpeechPlayer } from "../voice/voiceEngine";
 import { OnboardingWizard } from "./OnboardingWizard";
 import {
@@ -26,17 +38,42 @@ import {
   deleteSkill,
   executeGuardedTool,
   getAuditTimeline,
+  getRuntimeBootstrap,
   listConfiguredProviders,
   listSkills,
   loadAppConfig,
+  openDesktopWindow,
   replaySkill,
   saveAppConfig,
   saveProviderSecret,
   testProviderConnection,
   type ConnectionTestResponse,
+  type RuntimeBootstrapInfo,
 } from "../bridge";
 
-type SettingsTab = "models" | "interaction" | "appearance" | "mcp_audit";
+type SettingsTab =
+  | "overview"
+  | "models"
+  | "execution"
+  | "companion"
+  | "mcp_skills"
+  | "security";
+
+const PRIMARY_COMPANION_FORMS = [
+  "mist-wisp",
+  "obsidian-sprite",
+  "celadon-spirit",
+  "minimal-halo",
+] as const;
+
+const PREVIEW_MOODS: Array<{ id: OrbState; label: string }> = [
+  { id: "idle", label: "Idle" },
+  { id: "listening", label: "Listening" },
+  { id: "thinking", label: "Thinking" },
+  { id: "acting", label: "Acting" },
+  { id: "waiting_approval", label: "Approval" },
+  { id: "privacy_locked", label: "Sleep" },
+];
 
 export function SettingsWindow(): React.ReactElement {
   const registry = useMemo(() => createDefaultOrbRegistry(), []);
@@ -44,6 +81,7 @@ export function SettingsWindow(): React.ReactElement {
 
   const [tab, setTab] = useState<SettingsTab>("models");
   const [config, setConfig] = useState<MingorConfig>(() => createDefaultConfig());
+  const [bootstrap, setBootstrap] = useState<RuntimeBootstrapInfo | null>(null);
   const [configuredKeys, setConfiguredKeys] = useState<string[]>([]);
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [voiceSttKeyDraft, setVoiceSttKeyDraft] = useState("");
@@ -52,14 +90,26 @@ export function SettingsWindow(): React.ReactElement {
   const [testResult, setTestResult] = useState<ConnectionTestResponse | null>(
     null,
   );
+  const [previewMood, setPreviewMood] = useState<OrbState>("idle");
   const [newBlacklistApp, setNewBlacklistApp] = useState("");
   const [mcpName, setMcpName] = useState("");
   const [mcpCommand, setMcpCommand] = useState("npx");
-  const [mcpArgs, setMcpArgs] = useState("-y @modelcontextprotocol/server-filesystem");
+  const [mcpArgs, setMcpArgs] = useState(
+    "-y @modelcontextprotocol/server-filesystem",
+  );
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [skills, setSkills] = useState<MingorSkill[]>([]);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const previewPlayer = useMemo(() => new StreamingSpeechPlayer(), []);
+
+  const refreshAuditAndSkills = async () => {
+    const [entries, savedSkills] = await Promise.all([
+      getAuditTimeline(),
+      listSkills(),
+    ]);
+    setAuditEntries(entries);
+    setSkills(savedSkills);
+  };
 
   useEffect(() => {
     void loadAppConfig()
@@ -71,20 +121,13 @@ export function SettingsWindow(): React.ReactElement {
       })
       .catch(() => {});
     void listConfiguredProviders().then(setConfiguredKeys).catch(() => {});
+    void getRuntimeBootstrap().then(setBootstrap).catch(() => {});
+    void refreshAuditAndSkills().catch(() => {});
   }, []);
 
-  const refreshAudit = async () => {
-    const [entries, savedSkills] = await Promise.all([
-      getAuditTimeline(),
-      listSkills(),
-    ]);
-    setAuditEntries(entries);
-    setSkills(savedSkills);
-  };
-
   useEffect(() => {
-    if (tab === "mcp_audit") {
-      void refreshAudit().catch(() => {});
+    if (tab === "models" || tab === "mcp_skills" || tab === "security") {
+      void refreshAuditAndSkills().catch(() => {});
     }
   }, [tab]);
 
@@ -92,6 +135,13 @@ export function SettingsWindow(): React.ReactElement {
     config.modelRouting.defaultProfile.providerId,
   );
   const hasStoredKey = configuredKeys.includes(activePreset.id);
+  const activeThemeMeta =
+    themes.find((t) => t.id === config.orbThemeId) ?? themes[0];
+  const behavior = config.companionBehavior ?? {
+    eyeTracking: true,
+    audioResonance: true,
+    idleSleepMinutes: 5,
+  };
 
   const persistConfig = async (next: MingorConfig, toast?: string) => {
     setConfig(next);
@@ -115,7 +165,7 @@ export function SettingsWindow(): React.ReactElement {
           },
         },
       },
-      `已切换默认服务商为 ${preset.name}`,
+      `已切换默认模型服务商：${preset.name}`,
     );
   };
 
@@ -125,7 +175,7 @@ export function SettingsWindow(): React.ReactElement {
     setApiKeyDraft("");
     const list = await listConfiguredProviders();
     setConfiguredKeys(list);
-    setStatusBanner(`已将 ${activePreset.name} API Key 安全存入系统原生钥匙串`);
+    setStatusBanner(`已将 ${activePreset.name} API Key 安全加密存入系统钥匙串`);
   };
 
   const handleDeleteKey = async () => {
@@ -162,51 +212,89 @@ export function SettingsWindow(): React.ReactElement {
         ...config,
         costPolicy: createBudgetPolicyForPreset(preset),
       },
-      `已切换成本与性能挡位：${preset}`,
+      `Token 节流挡位已切换：${preset.toUpperCase()}`,
+    );
+  };
+
+  const navItems: Array<{
+    id: SettingsTab;
+    label: string;
+    icon: React.ReactElement;
+  }> = [
+    { id: "overview", label: "概览", icon: <HomeOverviewIcon size={14} /> },
+    { id: "models", label: "模型与路由", icon: <RouterGridIcon size={14} /> },
+    { id: "execution", label: "操控与小窗", icon: <PipIcon size={14} /> },
+    { id: "companion", label: "语音与灵体", icon: <VoiceWaveIcon size={14} /> },
+    { id: "mcp_skills", label: "MCP 与技能", icon: <PuzzleSkillsIcon size={14} /> },
+    { id: "security", label: "安全与审计", icon: <ShieldAuditIcon size={14} /> },
+  ];
+
+  const renderAuditRow = (entry: AuditEntry) => {
+    const dotClass =
+      entry.riskLevel === "read_only"
+        ? ""
+        : entry.riskLevel === "mutating"
+          ? "amber"
+          : "danger";
+    const timeStr = new Date(entry.timestamp).toLocaleTimeString("zh-CN", {
+      hour12: false,
+    });
+    return (
+      <div key={entry.id} className="audit-line">
+        <div className="audit-line-left">
+          <span className={`status-dot ${dotClass}`} />
+          <span className="audit-time">{timeStr}</span>
+          <span className="audit-tool">{entry.toolName}</span>
+          <span className="audit-detail">{entry.resultSummary}</span>
+        </div>
+        <span className="audit-decision">{entry.decision}</span>
+      </div>
     );
   };
 
   return (
     <div className="settings-layout">
+      {/* Left Navigation Sidebar (Direction B: Obsidian Nebula) */}
       <aside className="settings-sidebar">
         <div className="brand-header">
-          <div className="brand-dot" />
+          <BrandWispMark size={24} />
           <div>
-            <div className="brand-title">Mingor 设置</div>
+            <div className="brand-title">Mingor</div>
             <div className="brand-sub">OpenMingor · Apache-2.0</div>
           </div>
         </div>
 
-        <nav className="settings-nav">
-          {(
-            [
-              ["models", "模型与决策面 (BYOK)"],
-              ["interaction", "操控与语音交互"],
-              ["appearance", "极光球皮肤与成本隐私"],
-              ["mcp_audit", "MCP 工具与操作审计"],
-            ] as const
-          ).map(([id, label]) => (
+        <nav className="settings-nav" aria-label="设置分区">
+          {navItems.map((item) => (
             <button
-              key={id}
+              key={item.id}
               type="button"
-              className={`nav-item ${tab === id ? "active" : ""}`}
-              onClick={() => setTab(id)}
+              className={`nav-item ${tab === item.id ? "active" : ""}`}
+              onClick={() => setTab(item.id)}
             >
-              {label}
+              {item.icon}
+              <span>{item.label}</span>
             </button>
           ))}
         </nav>
 
-        {statusBanner && <div className="sidebar-toast">{statusBanner}</div>}
-        <button
-          type="button"
-          className="mini-btn"
-          onClick={() => setShowOnboarding(true)}
-        >
-          重新运行 3 步引导
-        </button>
+        <div className="sidebar-footer">
+          {statusBanner && <div className="sidebar-toast">{statusBanner}</div>}
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setShowOnboarding(true)}
+          >
+            重新运行 3 步引导
+          </button>
+          <div className="sidebar-version-row">
+            <span>v0.1.0</span>
+            <span>{bootstrap?.platformName ?? "desktop"}</span>
+          </div>
+        </div>
       </aside>
 
+      {/* Main Content Canvas */}
       <main className="settings-content">
         {showOnboarding && (
           <OnboardingWizard
@@ -220,14 +308,133 @@ export function SettingsWindow(): React.ReactElement {
             }}
           />
         )}
+
+        {/* 1. OVERVIEW */}
+        {tab === "overview" && (
+          <section className="panel">
+            <div className="panel-header">
+              <div>
+                <h2>Overview · 系统总览</h2>
+                <p className="panel-desc">
+                  明哥当前运行状态、默认主角灵体与本地零信任安全护栏状态一目了然。
+                </p>
+              </div>
+              <span className="status-pill-badge">
+                <span className="status-dot" />
+                Sidecar 256-bit Auth
+              </span>
+            </div>
+
+            <div className="overview-grid">
+              <div className="metric-card">
+                <span className="metric-label">当前默认模型</span>
+                <span className="metric-value">{activePreset.name}</span>
+                <span className="metric-sub">
+                  {config.modelRouting.defaultProfile.model}
+                </span>
+              </div>
+              <div className="metric-card">
+                <span className="metric-label">主角灵体形态</span>
+                <span className="metric-value">
+                  {activeThemeMeta?.chineseName ?? "云墨小幽灵"}
+                </span>
+                <span className="metric-sub">
+                  {activeThemeMeta?.name} · {config.outputMode}
+                </span>
+              </div>
+              <div className="metric-card">
+                <span className="metric-label">执行路由 & 节流挡</span>
+                <span className="metric-value">
+                  {config.executionMode === "auto"
+                    ? "Agent 自动切换"
+                    : config.executionMode === "host_native"
+                      ? "仅本机原生"
+                      : "仅虚拟小窗"}
+                </span>
+                <span className="metric-sub">
+                  {config.costPolicy.preset.toUpperCase()} · max{" "}
+                  {(config.costPolicy.maxTokensPerTask / 1000).toFixed(0)}k tok
+                </span>
+              </div>
+            </div>
+
+            <div className="obs-card">
+              <div className="control-list">
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">麦克风权限（原生 Rust 音频引擎）</span>
+                    <span className="control-sub">
+                      实时 3 频段频谱与低延迟语音转写，零 Python 依赖
+                    </span>
+                  </div>
+                  <span
+                    className={
+                      bootstrap?.permissions.microphone
+                        ? "inline-ok mono"
+                        : "hint-text mono"
+                    }
+                  >
+                    {bootstrap?.permissions.microphone ? "READY" : "ON DEMAND"}
+                  </span>
+                </div>
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">屏幕录制权限（本机视觉感知）</span>
+                    <span className="control-sub">
+                      仅在本机原生视觉模式按需截屏，敏感黑名单应用自动暂停
+                    </span>
+                  </div>
+                  <span
+                    className={
+                      bootstrap?.permissions.screenRecording
+                        ? "inline-ok mono"
+                        : "hint-text mono"
+                    }
+                  >
+                    {bootstrap?.permissions.screenRecording
+                      ? "GRANTED"
+                      : "OPTIONAL"}
+                  </span>
+                </div>
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">辅助功能权限（原生 UI 控件操控）</span>
+                    <span className="control-sub">
+                      未授权时仍可正常使用语音对话与画中画虚拟浏览器小窗
+                    </span>
+                  </div>
+                  <span
+                    className={
+                      bootstrap?.permissions.accessibility
+                        ? "inline-ok mono"
+                        : "hint-text mono"
+                    }
+                  >
+                    {bootstrap?.permissions.accessibility ? "GRANTED" : "OPTIONAL"}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* 2. MODELS & CONTROL PLANE (Direction B Signature Screen) */}
         {tab === "models" && (
           <section className="panel">
-            <h2>自定义 LLM 服务商（BYOK & Local-First）</h2>
-            <p className="panel-desc">
-              所有 API Key 仅保存于 macOS Keychain / Windows Credential Manager，绝不明文落盘或暴露给前端。
-            </p>
+            <div className="panel-header">
+              <div>
+                <h2>Models &amp; Control Plane</h2>
+                <p className="panel-desc">
+                  自定义任意国内外大模型与本地 Ollama；所有 API Key 仅通过系统原生钥匙串加密存储。
+                </p>
+              </div>
+              <span className="status-pill-badge">
+                <LockIcon size={11} />
+                BYOK · Local Keychain
+              </span>
+            </div>
 
-            <div className="provider-grid">
+            <div className="provider-bar">
               {PROVIDER_PRESETS.map((p) => {
                 const selected = p.id === activePreset.id;
                 const configured = configuredKeys.includes(p.id);
@@ -235,94 +442,93 @@ export function SettingsWindow(): React.ReactElement {
                   <button
                     key={p.id}
                     type="button"
-                    className={`provider-card ${selected ? "selected" : ""}`}
+                    className={`provider-tab-card ${selected ? "selected" : ""}`}
                     onClick={() => void handleSelectProvider(p.id)}
                   >
-                    <div className="provider-top">
-                      <strong>{p.name}</strong>
+                    <div className="provider-tab-top">
+                      <span>{p.name}</span>
+                      {configured && <span className="status-dot" title="已就绪" />}
+                    </div>
+                    <div className="provider-meta-row">
                       <span className={`region-tag ${p.region}`}>
                         {p.region === "domestic"
-                          ? "国内直连"
+                          ? "国内"
                           : p.region === "local"
-                            ? "本地免 Key"
+                            ? "本地"
                             : "国际"}
                       </span>
+                      <span className="mono">
+                        {p.requiresApiKey ? "BYOK" : "KEYLESS"}
+                      </span>
                     </div>
-                    <div className="provider-desc">{p.description}</div>
-                    {configured && (
-                      <div className="key-ready">
-                        {p.requiresApiKey ? "钥匙串已就绪" : "免 Key 可用"}
-                      </div>
-                    )}
                   </button>
                 );
               })}
             </div>
 
-            <div className="form-card">
-              <div className="field-row">
-                <label>模型名称（Model ID）</label>
-                <input
-                  value={config.modelRouting.defaultProfile.model}
-                  onChange={(e) =>
-                    void persistConfig({
-                      ...config,
-                      modelRouting: {
-                        ...config.modelRouting,
-                        defaultProfile: {
-                          ...config.modelRouting.defaultProfile,
-                          model: e.target.value,
-                        },
-                      },
-                    })
-                  }
-                />
-              </div>
-
-              <div className="field-row">
-                <label>接口地址（Base URL）</label>
-                <input
-                  value={
-                    config.modelRouting.defaultProfile.baseUrl ??
-                    activePreset.defaultBaseUrl
-                  }
-                  onChange={(e) =>
-                    void persistConfig({
-                      ...config,
-                      modelRouting: {
-                        ...config.modelRouting,
-                        defaultProfile: {
-                          ...config.modelRouting.defaultProfile,
-                          baseUrl: e.target.value,
-                        },
-                      },
-                    })
-                  }
-                />
-              </div>
-
-              {activePreset.requiresApiKey && (
+            <div className="obs-card">
+              <div className="two-col-grid">
                 <div className="field-row">
-                  <label>
-                    API Key{" "}
-                    {hasStoredKey && (
-                      <span className="inline-ok">（已安全加密存于系统钥匙串）</span>
-                    )}
-                  </label>
-                  <div className="key-input-row">
+                  <label>Model ID</label>
+                  <input
+                    className="obs-input mono"
+                    value={config.modelRouting.defaultProfile.model}
+                    onChange={(e) =>
+                      void persistConfig({
+                        ...config,
+                        modelRouting: {
+                          ...config.modelRouting,
+                          defaultProfile: {
+                            ...config.modelRouting.defaultProfile,
+                            model: e.target.value,
+                          },
+                        },
+                      })
+                    }
+                  />
+                </div>
+                <div className="field-row">
+                  <label>Base URL</label>
+                  <input
+                    className="obs-input mono"
+                    value={
+                      config.modelRouting.defaultProfile.baseUrl ??
+                      activePreset.defaultBaseUrl
+                    }
+                    onChange={(e) =>
+                      void persistConfig({
+                        ...config,
+                        modelRouting: {
+                          ...config.modelRouting,
+                          defaultProfile: {
+                            ...config.modelRouting.defaultProfile,
+                            baseUrl: e.target.value,
+                          },
+                        },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              {activePreset.requiresApiKey ? (
+                <div className="field-row">
+                  <label>API Key</label>
+                  <div className="input-action-row">
                     <input
                       type="password"
+                      className="obs-input mono"
                       value={apiKeyDraft}
                       onChange={(e) => setApiKeyDraft(e.target.value)}
                       placeholder={
                         hasStoredKey
-                          ? "输入新 Key 以覆盖系统钥匙串中的旧密钥"
+                          ? "••••••••••••••••••••  (输入新 Key 覆盖钥匙串)"
                           : `粘贴 ${activePreset.name} API Key...`
                       }
                     />
                     <button
                       type="button"
-                      className="primary-btn"
+                      className="btn-primary"
                       onClick={() => void handleSaveKey()}
                     >
                       存入钥匙串
@@ -330,549 +536,857 @@ export function SettingsWindow(): React.ReactElement {
                     {hasStoredKey && (
                       <button
                         type="button"
-                        className="danger-btn"
+                        className="btn-danger"
                         onClick={() => void handleDeleteKey()}
                       >
                         清除
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={testing}
+                      onClick={() => void handleTestConnection()}
+                    >
+                      {testing ? "Testing..." : "Test"}
+                    </button>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                    }}
+                  >
+                    <span
+                      className={`keychain-status ${hasStoredKey ? "" : "muted"}`}
+                    >
+                      <span
+                        className={`status-dot ${hasStoredKey ? "" : "amber"}`}
+                      />
+                      {hasStoredKey
+                        ? "Encrypted in Keychain · 零明文落盘"
+                        : "尚未写入 API Key"}
+                    </span>
+                    {testResult && (
+                      <span
+                        className={
+                          testResult.ok ? "inline-ok mono" : "inline-err mono"
+                        }
+                      >
+                        {testResult.ok
+                          ? `OK · ${testResult.latencyMs}ms`
+                          : `ERR · ${testResult.message}`}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="control-row">
+                  <span className="keychain-status">
+                    <span className="status-dot" />
+                    本地 Ollama 免 API Key，直接连接 {activePreset.defaultBaseUrl}
+                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {testResult && (
+                      <span
+                        className={
+                          testResult.ok ? "inline-ok mono" : "inline-err mono"
+                        }
+                      >
+                        {testResult.ok
+                          ? `OK · ${testResult.latencyMs}ms`
+                          : `ERR · ${testResult.message}`}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={testing}
+                      onClick={() => void handleTestConnection()}
+                    >
+                      {testing ? "Testing..." : "Test"}
+                    </button>
                   </div>
                 </div>
               )}
 
-              <div className="field-row">
-                <label>DecisionPlane 决策控制平面（120ms 极速路由 & 安全防注入审计）</label>
-                <div className="option-row">
-                  {(
-                    [
-                      ["auto_fallback", "自动降级（推荐 BYOK）"],
-                      ["gemini_decisions", "Gemini Decision 2 (零输出计费)"],
-                      ["disabled", "关闭"],
-                    ] as Array<[DecisionPlaneMode, string]>
-                  ).map(([mode, label]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={`option-btn ${config.modelRouting.decisionPlaneMode === mode ? "active" : ""}`}
-                      onClick={() =>
-                        void persistConfig(
-                          {
-                            ...config,
-                            modelRouting: {
-                              ...config.modelRouting,
-                              decisionPlaneMode: mode,
+              <div className="control-list">
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">
+                      DecisionPlane Control Plane
+                    </span>
+                    <span className="control-sub">
+                      120ms 极速路由决策、防间接提示词注入防火墙与零/极低输出计费
+                    </span>
+                  </div>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["auto_fallback", "Auto"],
+                        ["gemini_decisions", "Gemini D2"],
+                        ["disabled", "Off"],
+                      ] as Array<[DecisionPlaneMode, string]>
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`seg-btn ${config.modelRouting.decisionPlaneMode === mode ? "active" : ""}`}
+                        onClick={() =>
+                          void persistConfig(
+                            {
+                              ...config,
+                              modelRouting: {
+                                ...config.modelRouting,
+                                decisionPlaneMode: mode,
+                              },
                             },
-                          },
-                          `决策控制面已切换为 ${label}`,
-                        )
-                      }
-                    >
-                      {label}
-                    </button>
-                  ))}
+                            `DecisionPlane 已切换为 ${label}`,
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">Token Budget Preset</span>
+                    <span className="control-sub mono">
+                      max {config.costPolicy.maxStepsPerTask} steps ·{" "}
+                      {(config.costPolicy.maxTokensPerTask / 1000).toFixed(0)}k
+                      tok · {config.costPolicy.maxImageDimensionPx}px
+                    </span>
+                  </div>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["eco", "Eco"],
+                        ["balanced", "Balanced"],
+                        ["performance", "Performance"],
+                      ] as Array<[CostPreset, string]>
+                    ).map(([preset, label]) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={`seg-btn ${config.costPolicy.preset === preset ? "active" : ""}`}
+                        onClick={() => void handleCostPresetChange(preset)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
+            </div>
 
-              <div className="test-row">
+            {/* Embedded Action Audit Timeline (Direction B signature widget) */}
+            <div className="obs-card compact">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <div>
+                  <div className="control-title">Action Audit Timeline</div>
+                  <div className="control-sub">Real-time activity log</div>
+                </div>
                 <button
                   type="button"
-                  className="primary-btn"
-                  disabled={testing}
-                  onClick={() => void handleTestConnection()}
+                  className="mini-btn"
+                  onClick={() => setTab("security")}
                 >
-                  {testing ? "正在测试连通性..." : "测试模型连通性"}
+                  全部日志 →
                 </button>
-                {testResult && (
-                  <span className={testResult.ok ? "inline-ok" : "inline-err"}>
-                    {testResult.ok
-                      ? `✓ 连通成功 (${testResult.latencyMs}ms): ${testResult.message}`
-                      : `✗ 连接失败: ${testResult.message}`}
-                  </span>
-                )}
+              </div>
+              {auditEntries.length === 0 ? (
+                <div className="hint-text mono">
+                  No recent events · 所有 Tier 0 路由、安全审批与拦截动作将实时记录于此
+                </div>
+              ) : (
+                <div className="audit-timeline">
+                  {auditEntries.slice(0, 4).map(renderAuditRow)}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* 3. EXECUTION & PIP */}
+        {tab === "execution" && (
+          <section className="panel">
+            <div className="panel-header">
+              <div>
+                <h2>Execution &amp; Virtual PiP</h2>
+                <p className="panel-desc">
+                  灵活控制电脑操控边界：支持 Agent 智能路由、纯本机操控或零打扰画中画虚拟小窗。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => void openDesktopWindow("pip-stage")}
+              >
+                <PipIcon size={13} />
+                打开虚拟小窗
+              </button>
+            </div>
+
+            <div>
+              <div className="section-heading">Computer Control Mode</div>
+              <div className="exec-mode-grid">
+                {(
+                  [
+                    [
+                      "auto",
+                      "Auto Smart Switch",
+                      "网页查资料自动走虚拟小窗，系统与本地软件自动走原生操控（支持 /host /virtual 单次覆盖）",
+                    ],
+                    [
+                      "host_native",
+                      "Host Native",
+                      "直接在你当前桌面操作本地原生软件，所有写/删动作均经三色护栏拦截与确认",
+                    ],
+                    [
+                      "virtual_stage",
+                      "Virtual Stage PiP",
+                      "全部浏览器与网页任务隔离在画中画小窗，绝不抢占你主屏鼠标与键盘焦点",
+                    ],
+                  ] as Array<[ExecutionMode, string, string]>
+                ).map(([mode, title, desc]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`exec-mode-card ${config.executionMode === mode ? "selected" : ""}`}
+                    onClick={() =>
+                      void persistConfig(
+                        { ...config, executionMode: mode },
+                        `电脑操控模式已切换：${title}`,
+                      )
+                    }
+                  >
+                    <span className="exec-mode-title">{title}</span>
+                    <span className="exec-mode-desc">{desc}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="obs-card">
+              <div className="control-list">
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">麦克风触发方式</span>
+                    <span className="control-sub">
+                      办公室默认按住说话实现零误触，居家或佩戴耳机可切为连续对话
+                    </span>
+                  </div>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["push_to_talk", "按住说话"],
+                        ["toggle", "单击开关"],
+                        ["continuous", "全双工"],
+                      ] as Array<[MicTriggerMode, string]>
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`seg-btn ${config.micTriggerMode === id ? "active" : ""}`}
+                        onClick={() =>
+                          void persistConfig(
+                            { ...config, micTriggerMode: id },
+                            `麦克风触发方式：${label}`,
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">全局快捷键</span>
+                    <span className="control-sub">
+                      跨 macOS 与 Windows 原生注册，随时静默呼出或毫秒急停
+                    </span>
+                  </div>
+                  <div className="chip-wrap">
+                    <span className="kbd-chip">⌘⇧Space 指令窗</span>
+                    <span className="kbd-chip">⌥Space 语音</span>
+                    <span className="kbd-chip">2×ESC 急停</span>
+                  </div>
+                </div>
               </div>
             </div>
           </section>
         )}
 
-        {tab === "interaction" && (
+        {/* 4. VOICE & COMPANION (Direction B Companion Studio Screen) */}
+        {tab === "companion" && (
           <section className="panel">
-            <h2>电脑操控与语音/静默输出模式</h2>
-
-            <div className="form-card">
-              <div className="field-row">
-                <label>1. 电脑操控执行模式（3 选 1，支持单次 /host /virtual 覆盖）</label>
-                <div className="option-row">
-                  {(
-                    [
-                      ["auto", "Agent 自动切换（推荐）"],
-                      ["host_native", "仅本机原生操控"],
-                      ["virtual_stage", "仅虚拟小窗口操控（不抢鼠标）"],
-                    ] as Array<[ExecutionMode, string]>
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`option-btn ${config.executionMode === id ? "active" : ""}`}
-                      onClick={() =>
-                        void persistConfig(
-                          { ...config, executionMode: id },
-                          `执行模式已切换：${label}`,
-                        )
-                      }
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+            <div className="panel-header">
+              <div>
+                <h2>Voice &amp; Companion</h2>
+                <p className="panel-desc">
+                  定制 Mingor 3D 表情灵体主角形态、眼神追踪、声波律动与实时语音引擎。
+                </p>
               </div>
+              <span className="status-pill-badge">
+                <span className="status-dot cyan" />
+                3D Sprite · &lt;1% CPU
+              </span>
+            </div>
 
-              <div className="field-row">
-                <label>2. 结果输出模式（动静皆宜，支持随时一键静音）</label>
-                <div className="option-row">
-                  {(
-                    [
-                      ["smart_follow", "智能跟随（语音问语音答，打字问浮窗答）"],
-                      ["voice_first", "语音播报优先"],
-                      ["silent_hud", "纯浮窗静音（办公室推荐）"],
-                    ] as Array<[OutputMode, string]>
-                  ).map(([id, label]) => (
+            <div>
+              <div className="section-heading">Companion Form</div>
+              <div className="companion-form-grid">
+                {PRIMARY_COMPANION_FORMS.map((formId) => {
+                  const meta = themes.find((t) => t.id === formId);
+                  if (!meta) return null;
+                  const selected = config.orbThemeId === formId;
+                  return (
                     <button
-                      key={id}
+                      key={formId}
                       type="button"
-                      className={`option-btn ${config.outputMode === id ? "active" : ""}`}
+                      className={`companion-form-card ${selected ? "selected" : ""}`}
                       onClick={() =>
                         void persistConfig(
-                          { ...config, outputMode: id },
-                          `输出模式已切换：${label}`,
+                          { ...config, orbThemeId: formId },
+                          `已切换主角形象：${meta.chineseName}`,
                         )
                       }
                     >
-                      {label}
+                      <CompanionCanvas
+                        themeId={formId}
+                        state="idle"
+                        size={74}
+                        eyeTracking={false}
+                      />
+                      <span className="companion-card-name">{meta.name}</span>
+                      <span className="companion-card-sub">
+                        {meta.chineseName}
+                      </span>
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
-
-              <div className="field-row">
-                <label>3. 麦克风触发方式（办公防误触保护）</label>
-                <div className="option-row">
-                  {(
-                    [
-                      ["push_to_talk", "按住热键说话（默认 · 0 误触发）"],
-                      ["toggle", "单击开关"],
-                      ["continuous", "全双工连续对话（居家/戴耳机）"],
-                    ] as Array<[MicTriggerMode, string]>
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`option-btn ${config.micTriggerMode === id ? "active" : ""}`}
-                      onClick={() =>
-                        void persistConfig(
-                          { ...config, micTriggerMode: id },
-                          `麦克风触发方式已更新：${label}`,
-                        )
-                      }
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+              <div
+                style={{
+                  marginTop: 8,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <span className="hint-text">
+                  同时内置 WebGL2 经典流动极光球皮肤，可随时切换
+                </span>
+                <button
+                  type="button"
+                  className={`mini-btn ${config.orbThemeId === "aurora-fluid" ? "active" : ""}`}
+                  onClick={() =>
+                    void persistConfig(
+                      { ...config, orbThemeId: "aurora-fluid" },
+                      "已切换为经典 WebGL2 流动极光球",
+                    )
+                  }
+                >
+                  Aurora Fluid (WebGL2)
+                </button>
               </div>
+            </div>
 
-              <div className="field-row">
-                <label>4. 语音识别（STT）与语音播报（TTS）引擎（零 Python 依赖）</label>
-                <div className="option-row">
-                  {(
-                    [
-                      ["system_browser", "STT: 系统免配置识别"],
-                      ["openai_compatible", "STT: OpenAI / Groq / SenseVoice 兼容"],
-                    ] as Array<[SttMode, string]>
-                  ).map(([mode, label]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={`option-btn ${config.voiceEngine.sttMode === mode ? "active" : ""}`}
-                      onClick={() =>
-                        void persistConfig(
-                          {
-                            ...config,
-                            voiceEngine: { ...config.voiceEngine, sttMode: mode },
-                          },
-                          `STT 引擎已切换：${label}`,
-                        )
-                      }
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="option-row" style={{ marginTop: 6 }}>
-                  {(
-                    [
-                      ["system_speech", "TTS: 系统免配置极速朗读"],
-                      ["openai_compatible", "TTS: OpenAI / CosyVoice / Kokoro 兼容"],
-                    ] as Array<[TtsMode, string]>
-                  ).map(([mode, label]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={`option-btn ${config.voiceEngine.ttsMode === mode ? "active" : ""}`}
-                      onClick={() =>
-                        void persistConfig(
-                          {
-                            ...config,
-                            voiceEngine: { ...config.voiceEngine, ttsMode: mode },
-                          },
-                          `TTS 引擎已切换：${label}`,
-                        )
-                      }
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="option-row" style={{ marginTop: 6 }}>
+            <div className="obs-card">
+              <div className="control-list">
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">Eye Tracking · 眼神追随</span>
+                    <span className="control-sub">
+                      鼠标靠近桌面灵体时，3D 曲面双眼柔和跟随指针方向
+                    </span>
+                  </div>
                   <button
                     type="button"
-                    className={`option-btn ${config.voiceEngine.enableBargeIn ? "active" : ""}`}
+                    role="switch"
+                    aria-checked={behavior.eyeTracking}
+                    className={`obs-switch ${behavior.eyeTracking ? "on" : ""}`}
                     onClick={() =>
                       void persistConfig(
                         {
+                          ...config,
+                          companionBehavior: {
+                            ...behavior,
+                            eyeTracking: !behavior.eyeTracking,
+                          },
+                        },
+                        `眼神追随已${behavior.eyeTracking ? "关闭" : "开启"}`,
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">
+                      Audio Resonance · 声波律动
+                    </span>
+                    <span className="control-sub">
+                      灵体光晕、声波涟漪与微弹形变实时响应麦克风 3 频段频谱
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={behavior.audioResonance}
+                    className={`obs-switch ${behavior.audioResonance ? "on" : ""}`}
+                    onClick={() =>
+                      void persistConfig(
+                        {
+                          ...config,
+                          companionBehavior: {
+                            ...behavior,
+                            audioResonance: !behavior.audioResonance,
+                          },
+                        },
+                        `声波律动已${behavior.audioResonance ? "关闭" : "开启"}`,
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">Output Mode · 输出策略</span>
+                    <span className="control-sub">
+                      语音问语音答，打字问浮窗答；办公室可一键锁定纯浮窗静音
+                    </span>
+                  </div>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["smart_follow", "Smart Follow"],
+                        ["voice_first", "Voice First"],
+                        ["silent_hud", "Silent HUD"],
+                      ] as Array<[OutputMode, string]>
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`seg-btn ${config.outputMode === mode ? "active" : ""}`}
+                        onClick={() =>
+                          void persistConfig(
+                            { ...config, outputMode: mode },
+                            `输出模式已切换：${label}`,
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">Idle Sleep · 久置闭眼打盹</span>
+                    <span className="control-sub">
+                      闲置 5 分钟无操作后自动轻合双眼休眠，轻触立即唤醒
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={behavior.idleSleepMinutes > 0}
+                    className={`obs-switch ${behavior.idleSleepMinutes > 0 ? "on" : ""}`}
+                    onClick={() =>
+                      void persistConfig(
+                        {
+                          ...config,
+                          companionBehavior: {
+                            ...behavior,
+                            idleSleepMinutes:
+                              behavior.idleSleepMinutes > 0 ? 0 : 5,
+                          },
+                        },
+                        `久置自动打盹已${behavior.idleSleepMinutes > 0 ? "关闭" : "开启"}`,
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">
+                      Barge-in Interruption · 毫秒级语音打断
+                    </span>
+                    <span className="control-sub">
+                      明哥播报时只要你开口说话立即截断当前朗读，实现自然对话
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() =>
+                        previewPlayer.speakImmediate(
+                          "你好，我是明哥。云墨小幽灵与深空黑曜星云已准备就绪。",
+                          config.voiceEngine,
+                        )
+                      }
+                    >
+                      试听播报
+                    </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={config.voiceEngine.enableBargeIn}
+                      className={`obs-switch ${config.voiceEngine.enableBargeIn ? "on" : ""}`}
+                      onClick={() =>
+                        void persistConfig(
+                          {
+                            ...config,
+                            voiceEngine: {
+                              ...config.voiceEngine,
+                              enableBargeIn: !config.voiceEngine.enableBargeIn,
+                            },
+                          },
+                          `语音打断已${config.voiceEngine.enableBargeIn ? "关闭" : "开启"}`,
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Live Stage Preview (interactive 3D drag + 6-state tester) */}
+            <div>
+              <div className="section-heading">
+                Live Stage Preview · 点击切换 6 态表情（可按住拖动旋转测试回弹）
+              </div>
+              <div className="live-stage-box">
+                <CompanionCanvas
+                  themeId={config.orbThemeId}
+                  state={previewMood}
+                  size={132}
+                  eyeTracking={behavior.eyeTracking}
+                  audioResonance={behavior.audioResonance}
+                  interactiveDrag
+                />
+                <div className="stage-mood-pills">
+                  {PREVIEW_MOODS.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`mood-pill-btn ${previewMood === m.id ? "active" : ""}`}
+                      onClick={() => setPreviewMood(m.id)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* STT / TTS Voice API Configuration */}
+            <div className="obs-card">
+              <div className="control-list">
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">语音识别引擎 (STT)</span>
+                    <span className="control-sub">
+                      零 Python 依赖，支持系统免配置或 OpenAI / 硅基流动 SenseVoice / Groq
+                    </span>
+                  </div>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["system_browser", "系统免配置"],
+                        ["openai_compatible", "OpenAI / SenseVoice"],
+                      ] as Array<[SttMode, string]>
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`seg-btn ${config.voiceEngine.sttMode === mode ? "active" : ""}`}
+                        onClick={() =>
+                          void persistConfig(
+                            {
+                              ...config,
+                              voiceEngine: { ...config.voiceEngine, sttMode: mode },
+                            },
+                            `STT 引擎已切换：${label}`,
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">语音播报引擎 (TTS)</span>
+                    <span className="control-sub">
+                      按标点流式切句播报，压低首字延迟
+                    </span>
+                  </div>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["system_speech", "系统极速朗读"],
+                        ["openai_compatible", "OpenAI / CosyVoice"],
+                      ] as Array<[TtsMode, string]>
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`seg-btn ${config.voiceEngine.ttsMode === mode ? "active" : ""}`}
+                        onClick={() =>
+                          void persistConfig(
+                            {
+                              ...config,
+                              voiceEngine: { ...config.voiceEngine, ttsMode: mode },
+                            },
+                            `TTS 引擎已切换：${label}`,
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {config.voiceEngine.sttMode === "openai_compatible" && (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 10,
+                    paddingTop: 6,
+                    borderTop: "1px solid var(--border-hairline)",
+                  }}
+                >
+                  <div className="chip-wrap">
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() =>
+                        void persistConfig(
+                          {
+                            ...config,
+                            voiceEngine: {
+                              ...config.voiceEngine,
+                              sttBaseUrl: "https://api.siliconflow.cn/v1",
+                              sttModel: "FunAudioLLM/SenseVoiceSmall",
+                            },
+                          },
+                          "已填入硅基流动 SenseVoiceSmall",
+                        )
+                      }
+                    >
+                      硅基流动 SenseVoice
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() =>
+                        void persistConfig(
+                          {
+                            ...config,
+                            voiceEngine: {
+                              ...config.voiceEngine,
+                              sttBaseUrl: "https://api.groq.com/openai/v1",
+                              sttModel: "whisper-large-v3-turbo",
+                            },
+                          },
+                          "已填入 Groq Whisper Turbo",
+                        )
+                      }
+                    >
+                      Groq Whisper Turbo
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() =>
+                        void persistConfig(
+                          {
+                            ...config,
+                            voiceEngine: {
+                              ...config.voiceEngine,
+                              sttBaseUrl: "https://api.openai.com/v1",
+                              sttModel: "whisper-1",
+                            },
+                          },
+                          "已填入 OpenAI Whisper",
+                        )
+                      }
+                    >
+                      OpenAI Whisper
+                    </button>
+                  </div>
+                  <div className="two-col-grid">
+                    <input
+                      className="obs-input mono"
+                      value={config.voiceEngine.sttBaseUrl ?? ""}
+                      onChange={(e) =>
+                        void persistConfig({
                           ...config,
                           voiceEngine: {
                             ...config.voiceEngine,
-                            enableBargeIn: !config.voiceEngine.enableBargeIn,
+                            sttBaseUrl: e.target.value,
                           },
-                        },
-                        `语音随时打断（Barge-in）已${config.voiceEngine.enableBargeIn ? "关闭" : "开启"}`,
-                      )
-                    }
-                  >
-                    {config.voiceEngine.enableBargeIn
-                      ? "✓ 毫秒级语音打断已开启 (Barge-in)"
-                      : "语音打断已关闭"}
-                  </button>
-                  <button
-                    type="button"
-                    className="primary-btn"
-                    onClick={() =>
-                      previewPlayer.speakImmediate(
-                        "你好，我是明哥。实时语音与极光球已准备就绪。",
-                        config.voiceEngine,
-                      )
-                    }
-                  >
-                    试听播报效果
-                  </button>
-                </div>
-
-                {config.voiceEngine.sttMode === "openai_compatible" && (
-                  <div className="form-card" style={{ marginTop: 10 }}>
-                    <div className="field-row">
-                      <label>快速填充国内/国际极速 STT 预设（推荐硅基流动免费 SenseVoice 或 Groq Whisper）</label>
-                      <div className="option-row">
-                        <button
-                          type="button"
-                          className="mini-btn"
-                          onClick={() =>
-                            void persistConfig(
-                              {
-                                ...config,
-                                voiceEngine: {
-                                  ...config.voiceEngine,
-                                  sttBaseUrl: "https://api.siliconflow.cn/v1",
-                                  sttModel: "FunAudioLLM/SenseVoiceSmall",
-                                },
-                              },
-                              "已填入硅基流动 SenseVoiceSmall 中文极速语音识别",
-                            )
-                          }
-                        >
-                          硅基流动 SenseVoice
-                        </button>
-                        <button
-                          type="button"
-                          className="mini-btn"
-                          onClick={() =>
-                            void persistConfig(
-                              {
-                                ...config,
-                                voiceEngine: {
-                                  ...config.voiceEngine,
-                                  sttBaseUrl: "https://api.groq.com/openai/v1",
-                                  sttModel: "whisper-large-v3-turbo",
-                                },
-                              },
-                              "已填入 Groq Whisper v3 Turbo 极速识别",
-                            )
-                          }
-                        >
-                          Groq Whisper Turbo
-                        </button>
-                        <button
-                          type="button"
-                          className="mini-btn"
-                          onClick={() =>
-                            void persistConfig(
-                              {
-                                ...config,
-                                voiceEngine: {
-                                  ...config.voiceEngine,
-                                  sttBaseUrl: "https://api.openai.com/v1",
-                                  sttModel: "whisper-1",
-                                },
-                              },
-                              "已填入 OpenAI Whisper",
-                            )
-                          }
-                        >
-                          OpenAI Whisper
-                        </button>
-                      </div>
-                    </div>
-                    <div className="key-input-row">
-                      <input
-                        value={config.voiceEngine.sttBaseUrl ?? ""}
-                        onChange={(e) =>
-                          void persistConfig({
-                            ...config,
-                            voiceEngine: {
-                              ...config.voiceEngine,
-                              sttBaseUrl: e.target.value,
-                            },
-                          })
-                        }
-                        placeholder="STT Base URL (如 https://api.siliconflow.cn/v1)"
-                      />
-                      <input
-                        value={config.voiceEngine.sttModel}
-                        onChange={(e) =>
-                          void persistConfig({
-                            ...config,
-                            voiceEngine: {
-                              ...config.voiceEngine,
-                              sttModel: e.target.value,
-                            },
-                          })
-                        }
-                        placeholder="STT Model ID"
-                      />
-                    </div>
-                    <div className="key-input-row" style={{ marginTop: 6 }}>
-                      <input
-                        type="password"
-                        value={voiceSttKeyDraft}
-                        onChange={(e) => setVoiceSttKeyDraft(e.target.value)}
-                        placeholder={
-                          configuredKeys.includes("voice_stt")
-                            ? "已配置专用 STT 钥匙串 Key（未配置时自动复用默认模型 Key）"
-                            : "可选：专用 STT API Key（留空则自动复用当前默认模型 Key）"
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="primary-btn"
-                        onClick={async () => {
-                          if (!voiceSttKeyDraft.trim()) return;
-                          await saveProviderSecret(
-                            "voice_stt",
-                            voiceSttKeyDraft.trim(),
-                          );
-                          setVoiceSttKeyDraft("");
-                          setConfiguredKeys(await listConfiguredProviders());
-                          setStatusBanner("已将专用 STT API Key 安全存入系统钥匙串");
-                        }}
-                      >
-                        存入 STT Key
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
-        )}
-
-        {tab === "appearance" && (
-          <section className="panel">
-            <h2>流动极光球皮肤、Token 成本控制与隐私黑名单</h2>
-
-            <div className="form-card">
-              <div className="field-row">
-                <label>悬浮球主题皮肤（实时热切换）</label>
-                <div className="option-row">
-                  {themes.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className={`option-btn ${config.orbThemeId === t.id ? "active" : ""}`}
-                      onClick={() =>
-                        void persistConfig(
-                          { ...config, orbThemeId: t.id },
-                          `已切换极光球皮肤：${t.name}`,
-                        )
-                      }
-                    >
-                      {t.name} ({t.rendererType})
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="field-row">
-                <label>Token 节流与预算熔断挡位</label>
-                <div className="option-row">
-                  {(
-                    [
-                      ["eco", "Eco 省钱（25K 上限 / 1024px）"],
-                      ["balanced", "Balanced 均衡（50K 上限 / 1280px）"],
-                      ["performance", "Performance 旗舰（120K 上限 / 1600px）"],
-                    ] as Array<[CostPreset, string]>
-                  ).map(([preset, label]) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      className={`option-btn ${config.costPolicy.preset === preset ? "active" : ""}`}
-                      onClick={() => void handleCostPresetChange(preset)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="field-row">
-                <label>敏感隐私应用黑名单（切到前台自动暂停视觉采集）</label>
-                <div className="key-input-row">
-                  <input
-                    value={newBlacklistApp}
-                    onChange={(e) => setNewBlacklistApp(e.target.value)}
-                    placeholder="添加敏感应用名（例如 WeChat / 招商银行）..."
-                  />
-                  <button
-                    type="button"
-                    className="primary-btn"
-                    onClick={() => {
-                      const val = newBlacklistApp.trim();
-                      if (!val || config.privacyBlacklistApps.includes(val)) return;
-                      setNewBlacklistApp("");
-                      void persistConfig(
-                        {
-                          ...config,
-                          privacyBlacklistApps: [
-                            ...config.privacyBlacklistApps,
-                            val,
-                          ],
-                        },
-                        `已将 ${val} 加入隐私黑名单`,
-                      );
-                    }}
-                  >
-                    添加
-                  </button>
-                </div>
-                <div className="option-row" style={{ marginTop: 8 }}>
-                  {config.privacyBlacklistApps.map((app) => (
-                    <button
-                      key={app}
-                      type="button"
-                      className="option-btn"
-                      onClick={() =>
-                        void persistConfig({
-                          ...config,
-                          privacyBlacklistApps:
-                            config.privacyBlacklistApps.filter((x) => x !== app),
                         })
                       }
-                      title="点击移除"
+                      placeholder="STT Base URL"
+                    />
+                    <input
+                      className="obs-input mono"
+                      value={config.voiceEngine.sttModel}
+                      onChange={(e) =>
+                        void persistConfig({
+                          ...config,
+                          voiceEngine: {
+                            ...config.voiceEngine,
+                            sttModel: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="STT Model ID"
+                    />
+                  </div>
+                  <div className="input-action-row">
+                    <input
+                      type="password"
+                      className="obs-input mono"
+                      value={voiceSttKeyDraft}
+                      onChange={(e) => setVoiceSttKeyDraft(e.target.value)}
+                      placeholder={
+                        configuredKeys.includes("voice_stt")
+                          ? "专用 STT Key 已存入钥匙串（留空则自动复用默认模型 Key）"
+                          : "可选：专用 STT API Key（留空自动复用默认模型 Key）"
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={async () => {
+                        if (!voiceSttKeyDraft.trim()) return;
+                        await saveProviderSecret(
+                          "voice_stt",
+                          voiceSttKeyDraft.trim(),
+                        );
+                        setVoiceSttKeyDraft("");
+                        setConfiguredKeys(await listConfiguredProviders());
+                        setStatusBanner("已将专用 STT Key 加密存入系统钥匙串");
+                      }}
                     >
-                      {app} ×
+                      存入 STT Key
                     </button>
-                  ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </section>
         )}
 
-        {tab === "mcp_audit" && (
+        {/* 5. MCP & SKILLS */}
+        {tab === "mcp_skills" && (
           <section className="panel">
-            <h2>MCP 工具生态与安全操作审计时间轴</h2>
-            <p className="panel-desc">
-              所有外部 MCP 返回内容自动包裹 &lt;untrusted_data&gt; 防提示词注入；按需挂载 Top-K 相关工具防止 Token 膨胀。
-            </p>
+            <div className="panel-header">
+              <div>
+                <h2>MCP &amp; Deterministic Skills</h2>
+                <p className="panel-desc">
+                  所有外部 MCP 返回内容自动包裹 &lt;untrusted_data&gt; 防提示词注入；高频流程可沉淀为 0-Token 确定性技能。
+                </p>
+              </div>
+              <span className="status-pill-badge">
+                <span className="status-dot" />
+                Top-K Tool Pruning
+              </span>
+            </div>
 
-            <div className="form-card" style={{ marginBottom: 16 }}>
-              <div className="field-row">
-                <label>添加本地 MCP Server（stdio 协议）</label>
-                <div className="key-input-row">
-                  <input
-                    value={mcpName}
-                    onChange={(e) => setMcpName(e.target.value)}
-                    placeholder="名称（如 filesystem / github）"
-                  />
-                  <input
-                    value={mcpCommand}
-                    onChange={(e) => setMcpCommand(e.target.value)}
-                    placeholder="命令（如 npx / uvx）"
-                  />
-                </div>
-                <div className="key-input-row" style={{ marginTop: 6 }}>
-                  <input
-                    value={mcpArgs}
-                    onChange={(e) => setMcpArgs(e.target.value)}
-                    placeholder="参数（空格分隔）"
-                  />
-                  <button
-                    type="button"
-                    className="primary-btn"
-                    onClick={() => {
-                      const cleanName = mcpName.trim();
-                      const cleanCmd = mcpCommand.trim();
-                      if (!cleanName || !cleanCmd) return;
-                      const server: McpServerConfig = {
-                        id: cleanName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-"),
-                        name: cleanName,
-                        transport: "stdio",
-                        enabled: true,
-                        command: cleanCmd,
-                        args: mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [],
-                      };
-                      setMcpName("");
-                      void persistConfig(
-                        {
-                          ...config,
-                          mcpServers: [...config.mcpServers, server],
-                        },
-                        `已添加 MCP Server：${cleanName}`,
-                      );
-                    }}
-                  >
-                    添加 MCP
-                  </button>
-                </div>
+            <div className="obs-card">
+              <div className="control-title">挂载本地 MCP Server (stdio)</div>
+              <div className="two-col-grid">
+                <input
+                  className="obs-input"
+                  value={mcpName}
+                  onChange={(e) => setMcpName(e.target.value)}
+                  placeholder="名称（如 filesystem / github）"
+                />
+                <input
+                  className="obs-input mono"
+                  value={mcpCommand}
+                  onChange={(e) => setMcpCommand(e.target.value)}
+                  placeholder="命令（如 npx / uvx）"
+                />
+              </div>
+              <div className="input-action-row">
+                <input
+                  className="obs-input mono"
+                  value={mcpArgs}
+                  onChange={(e) => setMcpArgs(e.target.value)}
+                  placeholder="参数（空格分隔）"
+                />
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => {
+                    const cleanName = mcpName.trim();
+                    const cleanCmd = mcpCommand.trim();
+                    if (!cleanName || !cleanCmd) return;
+                    const server: McpServerConfig = {
+                      id: cleanName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-"),
+                      name: cleanName,
+                      transport: "stdio",
+                      enabled: true,
+                      command: cleanCmd,
+                      args: mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [],
+                    };
+                    setMcpName("");
+                    void persistConfig(
+                      { ...config, mcpServers: [...config.mcpServers, server] },
+                      `已挂载 MCP Server：${cleanName}`,
+                    );
+                  }}
+                >
+                  添加 MCP
+                </button>
               </div>
 
               {config.mcpServers.length > 0 && (
-                <div className="option-row">
+                <div className="chip-wrap">
                   {config.mcpServers.map((s) => (
                     <button
                       key={s.id}
                       type="button"
-                      className="option-btn active"
+                      className="tag-chip mono"
                       onClick={() =>
                         void persistConfig(
                           {
                             ...config,
-                            mcpServers: config.mcpServers.filter((x) => x.id !== s.id),
+                            mcpServers: config.mcpServers.filter(
+                              (x) => x.id !== s.id,
+                            ),
                           },
                           `已移除 MCP Server：${s.name}`,
                         )
                       }
-                      title="点击移除该 MCP Server"
+                      title="点击移除"
                     >
                       {s.name} ({s.command}) ×
                     </button>
@@ -881,112 +1395,206 @@ export function SettingsWindow(): React.ReactElement {
               )}
             </div>
 
-            <div className="form-card">
-              <div className="test-row" style={{ justifyContent: "space-between" }}>
-                <strong>操作审计时间轴（Action Timeline）</strong>
-                <div className="option-row">
+            <div className="obs-card">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <div>
+                  <div className="control-title">
+                    Skill Caching · 0 Token 确定性回放
+                  </div>
+                  <div className="control-sub">
+                    在画中画虚拟小窗点击「存技能」即可将高频网页步骤沉淀于此
+                  </div>
+                </div>
+              </div>
+
+              {skills.length === 0 ? (
+                <div className="hint-text mono">
+                  No cached skills yet · 在虚拟小窗打开常用站点点击「存技能」即可添加
+                </div>
+              ) : (
+                <div className="audit-timeline">
+                  {skills.map((sk) => (
+                    <div key={sk.id} className="audit-line">
+                      <div className="audit-line-left">
+                        <span className="status-dot" />
+                        <span className="audit-tool">{sk.name}</span>
+                        <span className="audit-detail">
+                          {sk.description} · 回放 {sk.replayCount} 次
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="mini-btn active"
+                          onClick={() => {
+                            void replaySkill(sk.id).then((rep) => {
+                              setStatusBanner(
+                                `技能回放${rep.ok ? "成功" : "失败"}：${rep.stepsExecuted ?? 0} 步 · ${rep.tokensSpent ?? 0} tok`,
+                              );
+                              void refreshAuditAndSkills();
+                            });
+                          }}
+                        >
+                          0-Token 回放
+                        </button>
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          onClick={() =>
+                            void deleteSkill(sk.id).then(() =>
+                              refreshAuditAndSkills(),
+                            )
+                          }
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* 6. SECURITY & AUDIT */}
+        {tab === "security" && (
+          <section className="panel">
+            <div className="panel-header">
+              <div>
+                <h2>Security &amp; Audit</h2>
+                <p className="panel-desc">
+                  三色权限护栏、原始机械参数审批防伪机制与敏感应用隐私黑名单。
+                </p>
+              </div>
+              <span className="status-pill-badge">
+                <span className="status-dot" />
+                Zero-Trust Guard Active
+              </span>
+            </div>
+
+            <div className="obs-card">
+              <div className="control-title">
+                敏感应用隐私黑名单（切到前台自动闭眼暂停视觉采集）
+              </div>
+              <div className="input-action-row">
+                <input
+                  className="obs-input"
+                  value={newBlacklistApp}
+                  onChange={(e) => setNewBlacklistApp(e.target.value)}
+                  placeholder="添加敏感应用名（如 WeChat / 招商银行 / Telegram）..."
+                />
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => {
+                    const val = newBlacklistApp.trim();
+                    if (!val || config.privacyBlacklistApps.includes(val)) return;
+                    setNewBlacklistApp("");
+                    void persistConfig(
+                      {
+                        ...config,
+                        privacyBlacklistApps: [
+                          ...config.privacyBlacklistApps,
+                          val,
+                        ],
+                      },
+                      `已将 ${val} 加入隐私黑名单`,
+                    );
+                  }}
+                >
+                  添加
+                </button>
+              </div>
+              <div className="chip-wrap">
+                {config.privacyBlacklistApps.map((app) => (
+                  <button
+                    key={app}
+                    type="button"
+                    className="tag-chip"
+                    onClick={() =>
+                      void persistConfig({
+                        ...config,
+                        privacyBlacklistApps: config.privacyBlacklistApps.filter(
+                          (x) => x !== app,
+                        ),
+                      })
+                    }
+                    title="点击移除"
+                  >
+                    {app} ×
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="obs-card">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
+                <div>
+                  <div className="control-title">
+                    Action Audit Timeline · 完整安全审计流
+                  </div>
+                  <div className="control-sub">
+                    绿点只读放行 · 黄点高危审批 · 红点规则拦截
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
                   <button
                     type="button"
-                    className="option-btn"
+                    className="btn-secondary"
                     onClick={() => {
                       void executeGuardedTool(
                         `drill-${Date.now()}`,
                         "fs.delete_file",
                         { path: "~/Documents/demo-safe-drill.txt" },
-                      ).then(() => void refreshAudit());
-                      setStatusBanner("已触发安全审批演练，请查看悬浮球琥珀色确认卡片！");
+                      ).then(() => void refreshAuditAndSkills());
+                      setStatusBanner(
+                        "已触发安全审批演练，请查看桌面云墨小幽灵琥珀色确认卡片！",
+                      );
                     }}
                   >
                     演练审批浮窗
                   </button>
                   <button
                     type="button"
-                    className="option-btn"
-                    onClick={() => void refreshAudit()}
+                    className="btn-secondary"
+                    onClick={() => void refreshAuditAndSkills()}
                   >
-                    刷新日志
+                    刷新
                   </button>
                   <button
                     type="button"
-                    className="danger-btn"
+                    className="btn-danger"
                     onClick={() => {
                       void clearAuditTimeline().then(() => setAuditEntries([]));
                       setStatusBanner("已清空本地操作审计时间轴");
                     }}
                   >
-                    一键清空
+                    清空
                   </button>
                 </div>
               </div>
 
               {auditEntries.length === 0 ? (
-                <div className="hint-text">暂无操作审计记录。所有 Tier 0、工具执行与审批决定都会记录于此。</div>
-              ) : (
-                <div className="audit-list">
-                  {auditEntries.map((entry) => (
-                    <div key={entry.id} className={`audit-item risk-${entry.riskLevel}`}>
-                      <div className="audit-top">
-                        <strong>{entry.toolName}</strong>
-                        <span>
-                          {entry.decision} ·{" "}
-                          {new Date(entry.timestamp).toLocaleTimeString("zh-CN", {
-                            hour12: false,
-                          })}
-                        </span>
-                      </div>
-                      <div className="audit-summary">{entry.resultSummary}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="form-card" style={{ marginTop: 16 }}>
-              <div className="test-row" style={{ justifyContent: "space-between" }}>
-                <strong>确定性高频技能缓存（Skill Caching · 0 Token 回放）</strong>
-                <span className="hint-text">在小窗点击「存技能」即可沉淀</span>
-              </div>
-              {skills.length === 0 ? (
-                <div className="hint-text">
-                  暂无已录制技能。可在画中画虚拟小窗打开常用网页后点击「存技能」，下次 0 Token 极速回放。
+                <div className="hint-text mono">
+                  No audit logs yet · 点击「演练审批浮窗」即可立即体验琥珀色高危参数确认流程
                 </div>
               ) : (
-                <div className="audit-list">
-                  {skills.map((sk) => (
-                    <div key={sk.id} className="audit-item risk-read_only">
-                      <div className="audit-top">
-                        <strong>
-                          {sk.name}（已回放 {sk.replayCount} 次）
-                        </strong>
-                        <div className="option-row">
-                          <button
-                            type="button"
-                            className="mini-btn active"
-                            onClick={() => {
-                              void replaySkill(sk.id).then((rep) => {
-                                setStatusBanner(
-                                  `技能回放${rep.ok ? "成功" : "失败"}：执行 ${rep.stepsExecuted ?? 0} 步，消耗 ${rep.tokensSpent ?? 0} Token`,
-                                );
-                                void refreshAudit();
-                              });
-                            }}
-                          >
-                            0-Token 回放
-                          </button>
-                          <button
-                            type="button"
-                            className="mini-btn"
-                            onClick={() => {
-                              void deleteSkill(sk.id).then(() => void refreshAudit());
-                            }}
-                          >
-                            删除
-                          </button>
-                        </div>
-                      </div>
-                      <div className="audit-summary">{sk.description}</div>
-                    </div>
-                  ))}
+                <div className="audit-timeline">
+                  {auditEntries.map(renderAuditRow)}
                 </div>
               )}
             </div>

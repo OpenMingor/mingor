@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { ExecutionMode, ImageAttachment } from "@mingor/shared";
+import { BrandWispMark, SearchIcon } from "../components/Icons";
 import {
   hideDesktopWindow,
   runAutonomousAgent,
@@ -127,53 +128,43 @@ export function CommandBarWindow(): React.ReactElement {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => void handleDrop(e)}
     >
-      <div className="command-bar-top" data-tauri-drag-region>
-        <span className="cmd-title">Mingor 静默快捷指挥</span>
-        <div className="cmd-mode-pills">
-          {(
-            [
-              ["default", "跟随设置"],
-              ["auto", "/auto"],
-              ["host_native", "/host 本机"],
-              ["virtual_stage", "/virtual 小窗"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={`mini-btn ${overrideMode === id ? "active" : ""}`}
-              onClick={() => setOverrideMode(id)}
-            >
-              {label}
-            </button>
-          ))}
+      <div className="command-bar-input-row" data-tauri-drag-region>
+        <div className="cmd-lead-icon" data-tauri-drag-region>
+          <BrandWispMark size={20} />
+          <SearchIcon size={15} />
+        </div>
+        <textarea
+          ref={inputRef}
+          className="cmd-textarea"
+          rows={3}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => void handlePaste(e)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+          placeholder="Ask Mingor or paste a screenshot...（回车发送，Shift+回车换行）"
+        />
+        <div className="cmd-hotkey-group" data-tauri-drag-region>
+          <span className="kbd-chip">⌘⇧Space</span>
+          <span className="kbd-chip">ESC</span>
         </div>
       </div>
 
-      <textarea
-        ref={inputRef}
-        className="cmd-textarea"
-        rows={3}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onPaste={(e) => void handlePaste(e)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            void handleSend();
-          }
-        }}
-        placeholder="输入指令（回车发送，Shift+回车换行，直接 Cmd/Ctrl+V 粘贴或拖拽截图）..."
-      />
-
       {attachments.length > 0 && (
         <div className="attachment-strip">
-          {attachments.map((att) => (
+          {attachments.map((att, idx) => (
             <div key={att.id} className="attachment-chip">
               <img
                 src={`data:${att.mimeType};base64,${att.base64Data}`}
                 alt="attachment"
               />
+              <span>
+                image_{idx + 1}.{att.mimeType.split("/")[1]}
+              </span>
               <button
                 type="button"
                 className="remove-att"
@@ -190,23 +181,40 @@ export function CommandBarWindow(): React.ReactElement {
 
       <div className="command-bar-footer">
         <div className="cmd-mode-pills">
+          {(
+            [
+              ["default", "Default"],
+              ["auto", "/auto"],
+              ["host_native", "/host"],
+              ["virtual_stage", "/virtual"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`mini-btn mono ${overrideMode === id ? "active" : ""}`}
+              onClick={() => setOverrideMode(id)}
+            >
+              {label}
+            </button>
+          ))}
           <button
             type="button"
             className={`mini-btn ${autonomousMode ? "active" : ""}`}
             onClick={() => setAutonomousMode((v) => !v)}
             title="开启后由 AutonomousAgentLoop 多步自动调用工具与画中画小窗"
           >
-            {autonomousMode ? "✓ 自主多步执行" : "极速单轮模式"}
+            {autonomousMode ? "✓ 多步自主" : "单轮极速"}
           </button>
-          <span className="hint-text">ESC 隐藏 · /host /virtual</span>
         </div>
+
         <button
           type="button"
-          className="primary-btn"
+          className="btn-primary"
           disabled={sending}
           onClick={() => void handleSend()}
         >
-          {sending ? "发送中..." : "发送给明哥 ↵"}
+          {sending ? "发送中..." : "发送 ↵"}
         </button>
       </div>
     </div>

@@ -166,7 +166,7 @@ export function OnboardingWizard({
             </span>
             <button
               type="button"
-              className="primary-btn"
+              className="btn-primary"
               onClick={() => setStep(2)}
             >
               下一步：选择自定义模型 →
@@ -177,14 +177,14 @@ export function OnboardingWizard({
 
       {step === 2 && (
         <div className="onboarding-body">
-          <div className="option-row">
+          <div className="chip-wrap">
             {FEATURED_PROVIDERS.map((id) => {
               const p = PROVIDER_PRESETS.find((x) => x.id === id)!;
               return (
                 <button
                   key={id}
                   type="button"
-                  className={`option-btn ${activePreset.id === id ? "active" : ""}`}
+                  className={`btn-secondary ${activePreset.id === id ? "active" : ""}`}
                   onClick={() => selectProvider(id)}
                 >
                   {p.name}
@@ -193,16 +193,17 @@ export function OnboardingWizard({
             })}
           </div>
           {activePreset.requiresApiKey ? (
-            <div className="key-input-row" style={{ marginTop: 10 }}>
+            <div className="input-action-row" style={{ marginTop: 8 }}>
               <input
                 type="password"
+                className="obs-input mono"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder={`粘贴 ${activePreset.name} API Key（直接加密存入系统钥匙串）...`}
               />
               <button
                 type="button"
-                className="primary-btn"
+                className="btn-primary"
                 disabled={testing}
                 onClick={() => void handleSaveAndTest()}
               >
@@ -210,13 +211,13 @@ export function OnboardingWizard({
               </button>
             </div>
           ) : (
-            <div className="test-row" style={{ marginTop: 10 }}>
+            <div className="control-row" style={{ marginTop: 6 }}>
               <span className="inline-ok">
                 ✓ 本地 Ollama 免 API Key，直接连接 {activePreset.defaultBaseUrl}
               </span>
               <button
                 type="button"
-                className="primary-btn"
+                className="btn-primary"
                 disabled={testing}
                 onClick={() => void handleSaveAndTest()}
               >
@@ -226,21 +227,21 @@ export function OnboardingWizard({
           )}
           {testRes && (
             <div
-              className={testRes.ok ? "inline-ok" : "inline-err"}
-              style={{ marginTop: 6 }}
+              className={testRes.ok ? "inline-ok mono" : "inline-err mono"}
+              style={{ marginTop: 4 }}
             >
               {testRes.ok
-                ? `✓ 连通成功 (${testRes.latencyMs}ms)`
-                : `✗ ${testRes.message}`}
+                ? `OK · ${testRes.latencyMs}ms`
+                : `ERR · ${testRes.message}`}
             </div>
           )}
           <div className="onboarding-footer">
-            <button type="button" className="mini-btn" onClick={() => setStep(1)}>
+            <button type="button" className="btn-secondary" onClick={() => setStep(1)}>
               ← 上一步
             </button>
             <button
               type="button"
-              className="primary-btn"
+              className="btn-primary"
               onClick={() => setStep(3)}
             >
               下一步：选择办公场景预设 →
@@ -254,37 +255,37 @@ export function OnboardingWizard({
           <div className="persona-grid">
             <button
               type="button"
-              className="provider-card"
+              className="exec-mode-card"
               onClick={() => void applyPersonaAndFinish("office_silent")}
             >
-              <strong>安静工位办公（极省钱）</strong>
-              <span className="provider-desc">
+              <span className="exec-mode-title">安静工位办公（极省钱）</span>
+              <span className="exec-mode-desc">
                 纯浮窗静音 · 按住说话 · 仅虚拟小窗不抢鼠标 · Eco 省钱挡
               </span>
             </button>
             <button
               type="button"
-              className="provider-card selected"
+              className="exec-mode-card selected"
               onClick={() => void applyPersonaAndFinish("balanced")}
             >
-              <strong>全能均衡（默认推荐）</strong>
-              <span className="provider-desc">
+              <span className="exec-mode-title">全能均衡（默认推荐）</span>
+              <span className="exec-mode-desc">
                 智能跟随输出 · 按住说话 · Agent 自动切换本机/小窗 · Balanced
               </span>
             </button>
             <button
               type="button"
-              className="provider-card"
+              className="exec-mode-card"
               onClick={() => void applyPersonaAndFinish("home_voice")}
             >
-              <strong>居家沉浸语音</strong>
-              <span className="provider-desc">
+              <span className="exec-mode-title">居家沉浸语音</span>
+              <span className="exec-mode-desc">
                 语音播报优先 · 自由连续对话与打断 · Agent 自动切换
               </span>
             </button>
           </div>
           <div className="onboarding-footer">
-            <button type="button" className="mini-btn" onClick={() => setStep(2)}>
+            <button type="button" className="btn-secondary" onClick={() => setStep(2)}>
               ← 上一步
             </button>
             <span className="hint-text">点击上方任意卡片立即完成配置</span>
