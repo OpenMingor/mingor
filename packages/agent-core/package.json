@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "dev": "node --experimental-strip-types src/index.ts",
+    "dev": "node --experimental-strip-types src/sidecar/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc --noEmit"
@@ -16,6 +16,10 @@
     "@mingor/drivers": "workspace:*",
     "@mingor/extensions-api": "workspace:*",
     "@mingor/security-guard": "workspace:*",
-    "@mingor/shared": "workspace:*"
+    "@mingor/shared": "workspace:*",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3"
   }
 }

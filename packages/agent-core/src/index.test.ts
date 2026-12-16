@@ -1,10 +1,43 @@
-import { describe, expect, it } from "vitest";
-import { createBudgetPolicyForPreset } from "@mingor/shared";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createBudgetPolicyForPreset,
+  createDefaultConfig,
+} from "@mingor/shared";
 import {
   ContextCompactor,
+  DecisionOrchestrator,
+  FastLlmDecisionFallback,
   SteerableTaskQueue,
+  UnifiedLlmClient,
+  startAuthenticatedSidecar,
   verifySidecarToken,
 } from "./index.js";
+
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop();
+    if (fn) await fn();
+  }
+});
+
+async function startMockServer(
+  handler: http.RequestListener,
+): Promise<{ url: string }> {
+  const srv = http.createServer(handler);
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  cleanups.push(
+    () =>
+      new Promise<void>((resolve, reject) =>
+        srv.close((e) => (e ? reject(e) : resolve())),
+      ),
+  );
+  const addr = srv.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${addr.port}` };
+}
 
 describe("@mingor/agent-core", () => {
   it("strips historical images & raw DOM while wrapping latest snapshot as untrusted_data", () => {
@@ -40,7 +73,6 @@ describe("@mingor/agent-core", () => {
 
     expect(compacted[0]?.attachments).toHaveLength(0);
     expect(compacted[0]?.text).not.toContain("[1] btn Search");
-
     expect(compacted[1]?.attachments).toHaveLength(1);
     expect(compacted[1]?.text).toContain('<untrusted_data source="browser:flights">');
     expect(compacted[1]?.text).toContain("[stripped_tag]");
@@ -66,5 +98,146 @@ describe("@mingor/agent-core", () => {
     expect(verifySidecarToken(token, token)).toBe(true);
     expect(verifySidecarToken(token, "e".repeat(64))).toBe(false);
     expect(verifySidecarToken("short", "short")).toBe(false);
+  });
+
+  it("streams OpenAI-compatible, Anthropic, and Gemini SSE responses with usage stats", async () => {
+    const mock = await startMockServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (req.url?.includes("/chat/completions")) {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hello " } }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Mingor" } }] })}\n\n`);
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [],
+            usage: { prompt_tokens: 120, completion_tokens: 15, prompt_tokens_details: { cached_tokens: 80 } },
+          })}\n\n`,
+        );
+        res.write("data: [DONE]\n\n");
+      } else if (req.url?.includes("/v1/messages")) {
+        res.write(
+          `data: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 90, cache_read_input_tokens: 60 } } })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({ type: "content_block_delta", delta: { text: "Claude OK" } })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({ type: "message_delta", usage: { output_tokens: 10 } })}\n\n`,
+        );
+        res.write(`data: ${JSON.stringify({ type: "message_stop" })}\n\n`);
+      } else if (req.url?.includes(":streamGenerateContent")) {
+        res.write(
+          `data: ${JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "Gemini OK" }] } }],
+            usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 8, cachedContentTokenCount: 20 },
+          })}\n\n`,
+        );
+      }
+      res.end();
+    });
+
+    const client = new UnifiedLlmClient();
+
+    const oai = await client.completeText({
+      profile: { providerId: "deepseek", model: "deepseek-chat", baseUrl: mock.url },
+      apiKey: "test-key",
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(oai.text).toBe("Hello Mingor");
+    expect(oai.cachedInputTokens).toBe(80);
+
+    const claude = await client.completeText({
+      profile: { providerId: "anthropic", model: "claude-3-5-haiku-latest", baseUrl: mock.url },
+      apiKey: "test-key",
+      enablePromptCaching: true,
+      messages: [
+        { role: "system", content: "Static prompt" },
+        { role: "user", content: "hi" },
+      ],
+    });
+    expect(claude.text).toBe("Claude OK");
+    expect(claude.cachedInputTokens).toBe(60);
+
+    const gem = await client.completeText({
+      profile: { providerId: "gemini", model: "gemini-2.5-flash", baseUrl: mock.url },
+      apiKey: "test-key",
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(gem.text).toBe("Gemini OK");
+    expect(gem.cachedInputTokens).toBe(20);
+  });
+
+  it("evaluates bounded routing decisions via FastLlmDecisionFallback", async () => {
+    const mock = await startMockServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const jsonOut = JSON.stringify({
+        route_target: { winner: "virtual_browser", confidence: 0.94 },
+        needs_screen: { winner: false, confidence: 0.91 },
+        needs_frontier: { winner: false, confidence: 0.88 },
+      });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: jsonOut } }] })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const fallback = new FastLlmDecisionFallback(
+      new UnifiedLlmClient(),
+      { providerId: "deepseek", model: "deepseek-chat", baseUrl: mock.url },
+      "test-key",
+    );
+    const orchestrator = new DecisionOrchestrator(fallback);
+    const route = await orchestrator.evaluateTurnRouting("帮我查明天飞上海的机票", false);
+    expect(route.target).toBe("virtual_browser");
+    expect(route.confidence).toBeCloseTo(0.94);
+  });
+
+  it("enforces 256-bit Bearer token auth on 127.0.0.1 sidecar and streams chat events", async () => {
+    const mockLlm = await startMockServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "明哥收到！" } }] })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const token = "a".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    // 1. Reject unauthenticated request
+    const unauth = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/health`);
+    expect(unauth.status).toBe(401);
+
+    // 2. Accept valid Bearer token
+    const okHealth = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/health`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(okHealth.status).toBe(200);
+
+    // 3. Stream a real chat turn end-to-end
+    const cfg = createDefaultConfig();
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+
+    const chatRes = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-99",
+          inputChannel: "text",
+          text: "你好明哥",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-demo",
+      }),
+    });
+    expect(chatRes.status).toBe(200);
+    const rawStream = await chatRes.text();
+    expect(rawStream).toContain('"type":"route"');
+    expect(rawStream).toContain("明哥收到！");
+    expect(rawStream).toContain('"type":"done"');
   });
 });
