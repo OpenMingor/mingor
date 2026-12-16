@@ -1,5 +1,8 @@
+import fs from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createBudgetPolicyForPreset,
@@ -9,6 +12,7 @@ import {
   ContextCompactor,
   DecisionOrchestrator,
   FastLlmDecisionFallback,
+  SkillCacheEngine,
   SteerableTaskQueue,
   UnifiedLlmClient,
   startAuthenticatedSidecar,
@@ -397,5 +401,93 @@ describe("@mingor/agent-core", () => {
     };
     expect(auditJson.entries.length).toBeGreaterThanOrEqual(2);
     expect(auditJson.entries[0]?.decision).toBe("user_denied");
+  });
+
+  it("replays deterministic skills at 0 tokens and self-heals broken selectors", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mingor-skill-test-"));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+    const storagePath = path.join(tmpDir, "skills.json");
+    const engine = new SkillCacheEngine(storagePath);
+
+    engine.save({
+      id: "daily-brief",
+      name: "每日科技简报",
+      triggerPhrases: ["查今日科技简报", "每日简报"],
+      description: "自动打开科技站并点击最新榜单",
+      steps: [
+        { kind: "browser_navigate", url: "https://news.ycombinator.com" },
+        { kind: "browser_click", selector: "#old-broken-btn", fallbackLabel: "New" },
+      ],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      replayCount: 0,
+    });
+
+    expect(engine.match("帮我查今日科技简报")?.id).toBe("daily-brief");
+
+    const visited: string[] = [];
+    const report = await engine.replay(
+      "daily-brief",
+      {
+        navigate: async (u) => {
+          visited.push(u);
+        },
+        clickSelector: async (sel) => sel === "#healed-new-btn",
+        typeSelector: async () => true,
+        runBuiltinTool: async () => ({ ok: true, output: "ok" }),
+      },
+      async () => "#healed-new-btn",
+    );
+
+    expect(report.ok).toBe(true);
+    expect(report.stepsExecuted).toBe(2);
+    expect(report.healedSteps).toBe(1);
+    expect(report.tokensSpent).toBe(0);
+    expect(visited).toEqual(["https://news.ycombinator.com"]);
+
+    // Verify self-healed selector persisted to disk
+    const reloaded = new SkillCacheEngine(storagePath);
+    const step1 = reloaded.get("daily-brief")?.steps[1];
+    expect(step1?.kind).toBe("browser_click");
+    if (step1?.kind === "browser_click") {
+      expect(step1.selector).toBe("#healed-new-btn");
+    }
+    expect(reloaded.get("daily-brief")?.replayCount).toBe(1);
+  });
+
+  it("exposes authenticated /v1/skills CRUD APIs on sidecar", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mingor-sidecar-skills-"));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+    const token = "d".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({
+      sessionToken: token,
+      skillStoragePath: path.join(tmpDir, "skills.json"),
+    });
+    cleanups.push(sidecar.close);
+
+    const saveRes = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/skills`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        id: "open-github",
+        name: "打开 GitHub 趋势榜",
+        triggerPhrases: ["看 GitHub 趋势"],
+        description: "在画中画小窗打开 GitHub Trending",
+        steps: [{ kind: "browser_navigate", url: "https://github.com/trending" }],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+
+    const listRes = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/skills`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const listJson = (await listRes.json()) as { skills: Array<{ id: string }> };
+    expect(listJson.skills.map((s) => s.id)).toContain("open-github");
   });
 });
