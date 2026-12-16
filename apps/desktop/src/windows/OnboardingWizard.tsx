@@ -3,6 +3,7 @@ import {
   PROVIDER_PRESETS,
   createBudgetPolicyForPreset,
   getProviderPreset,
+  type LlmProtocol,
   type LlmProviderId,
   type MingorConfig,
 } from "@mingor/shared";
@@ -29,6 +30,7 @@ const FEATURED_PROVIDERS: LlmProviderId[] = [
   "openai",
   "anthropic",
   "gemini",
+  "custom_openai",
 ];
 
 export function OnboardingWizard({
@@ -62,6 +64,7 @@ export function OnboardingWizard({
           providerId: preset.id,
           model: preset.defaultFastModel,
           baseUrl: preset.defaultBaseUrl,
+          protocol: id === "custom_openai" ? "openai_compatible" : undefined,
         },
       },
     }));
@@ -71,13 +74,17 @@ export function OnboardingWizard({
     setTesting(true);
     setTestRes(null);
     try {
-      if (activePreset.requiresApiKey && apiKey.trim()) {
+      if (activePreset.id !== "ollama" && apiKey.trim()) {
         await saveProviderSecret(activePreset.id, apiKey.trim());
         setApiKey("");
       }
-      const res = await testProviderConnection(
-        draft.modelRouting.defaultProfile,
-      );
+      const profile = draft.modelRouting.defaultProfile;
+      const cleanProfile = {
+        ...profile,
+        model: profile.model.trim(),
+        baseUrl: profile.baseUrl?.trim() || undefined,
+      };
+      const res = await testProviderConnection(cleanProfile);
       setTestRes(res);
     } catch (err) {
       setTestRes({
@@ -189,14 +196,90 @@ export function OnboardingWizard({
               );
             })}
           </div>
-          {activePreset.requiresApiKey ? (
-            <div className="input-action-row" style={{ marginTop: 8 }}>
+          {activePreset.id === "custom_openai" && (
+            <>
+              <div className="control-row" style={{ padding: "4px 0" }}>
+                <span className="control-title">接口协议</span>
+                <div className="segmented-control">
+                  {(
+                    [
+                      ["openai_compatible", "OpenAI 兼容"],
+                      ["anthropic", "Anthropic"],
+                      ["gemini", "Gemini"],
+                    ] as Array<[LlmProtocol, string]>
+                  ).map(([proto, label]) => (
+                    <button
+                      key={proto}
+                      type="button"
+                      className={`seg-btn ${(draft.modelRouting.defaultProfile.protocol ?? "openai_compatible") === proto ? "active" : ""}`}
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          modelRouting: {
+                            ...prev.modelRouting,
+                            defaultProfile: {
+                              ...prev.modelRouting.defaultProfile,
+                              protocol: proto,
+                            },
+                          },
+                        }))
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="two-col-grid">
+                <input
+                  className="obs-input mono"
+                  value={draft.modelRouting.defaultProfile.baseUrl ?? ""}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      modelRouting: {
+                        ...prev.modelRouting,
+                        defaultProfile: {
+                          ...prev.modelRouting.defaultProfile,
+                          baseUrl: e.target.value,
+                        },
+                      },
+                    }))
+                  }
+                  placeholder="Base URL (如 https://api.example.com/v1)"
+                />
+                <input
+                  className="obs-input mono"
+                  value={draft.modelRouting.defaultProfile.model}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      modelRouting: {
+                        ...prev.modelRouting,
+                        defaultProfile: {
+                          ...prev.modelRouting.defaultProfile,
+                          model: e.target.value,
+                        },
+                      },
+                    }))
+                  }
+                  placeholder="Model ID (如 gpt-4o-mini)"
+                />
+              </div>
+            </>
+          )}
+          {activePreset.id !== "ollama" ? (
+            <div className="input-action-row" style={{ marginTop: 4 }}>
               <input
                 type="password"
                 className="obs-input mono"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder={`输入 ${activePreset.name} API Key`}
+                placeholder={
+                  activePreset.id === "custom_openai"
+                    ? "API Key（可选，无鉴权可留空）"
+                    : `输入 ${activePreset.name} API Key`
+                }
               />
               <button
                 type="button"

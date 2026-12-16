@@ -9,6 +9,7 @@ import {
   type CostPreset,
   type DecisionPlaneMode,
   type ExecutionMode,
+  type LlmProtocol,
   type LlmProviderId,
   type McpServerConfig,
   type MicTriggerMode,
@@ -162,6 +163,10 @@ export function SettingsWindow(): React.ReactElement {
             providerId: preset.id,
             model: preset.defaultFastModel,
             baseUrl: preset.defaultBaseUrl,
+            protocol:
+              providerId === "custom_openai"
+                ? (config.modelRouting.defaultProfile.protocol ?? "openai_compatible")
+                : undefined,
           },
         },
       },
@@ -189,9 +194,12 @@ export function SettingsWindow(): React.ReactElement {
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await testProviderConnection(
-        config.modelRouting.defaultProfile,
-      );
+      const profile = config.modelRouting.defaultProfile;
+      const res = await testProviderConnection({
+        ...profile,
+        model: profile.model.trim(),
+        baseUrl: profile.baseUrl?.trim() || undefined,
+      });
       setTestResult(res);
     } catch (err) {
       setTestResult({
@@ -420,14 +428,20 @@ export function SettingsWindow(): React.ReactElement {
                     </div>
                     <div className="provider-meta-row">
                       <span className={`region-tag ${p.region}`}>
-                        {p.region === "domestic"
-                          ? "国内"
-                          : p.region === "local"
-                            ? "本地"
-                            : "国际"}
+                        {p.id === "custom_openai"
+                          ? "自配"
+                          : p.region === "domestic"
+                            ? "国内"
+                            : p.region === "local"
+                              ? "本地"
+                              : "国际"}
                       </span>
                       <span className="mono">
-                        {p.requiresApiKey ? "BYOK" : "KEYLESS"}
+                        {p.id === "custom_openai"
+                          ? "CUSTOM"
+                          : p.requiresApiKey
+                            ? "BYOK"
+                            : "KEYLESS"}
                       </span>
                     </div>
                   </button>
@@ -436,6 +450,44 @@ export function SettingsWindow(): React.ReactElement {
             </div>
 
             <div className="obs-card">
+              {activePreset.id === "custom_openai" && (
+                <div className="control-row" style={{ paddingTop: 0 }}>
+                  <span className="control-title">接口协议</span>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["openai_compatible", "OpenAI 兼容"],
+                        ["anthropic", "Anthropic"],
+                        ["gemini", "Gemini"],
+                      ] as Array<[LlmProtocol, string]>
+                    ).map(([proto, label]) => (
+                      <button
+                        key={proto}
+                        type="button"
+                        className={`seg-btn ${(config.modelRouting.defaultProfile.protocol ?? "openai_compatible") === proto ? "active" : ""}`}
+                        onClick={() =>
+                          void persistConfig(
+                            {
+                              ...config,
+                              modelRouting: {
+                                ...config.modelRouting,
+                                defaultProfile: {
+                                  ...config.modelRouting.defaultProfile,
+                                  protocol: proto,
+                                },
+                              },
+                            },
+                            `协议：${label}`,
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="two-col-grid">
                 <div className="field-row">
                   <label>Model ID</label>
@@ -480,9 +532,13 @@ export function SettingsWindow(): React.ReactElement {
                 </div>
               </div>
 
-              {activePreset.requiresApiKey ? (
+              {activePreset.id !== "ollama" ? (
                 <div className="field-row">
-                  <label>API Key</label>
+                  <label>
+                    {activePreset.id === "custom_openai"
+                      ? "API Key（可选）"
+                      : "API Key"}
+                  </label>
                   <div className="input-action-row">
                     <input
                       type="password"
@@ -492,7 +548,9 @@ export function SettingsWindow(): React.ReactElement {
                       placeholder={
                         hasStoredKey
                           ? "••••••••••••••••••••"
-                          : `输入 ${activePreset.name} API Key`
+                          : activePreset.id === "custom_openai"
+                            ? "输入 API Key（无鉴权接口可留空）"
+                            : `输入 ${activePreset.name} API Key`
                       }
                     />
                     <button
@@ -534,7 +592,11 @@ export function SettingsWindow(): React.ReactElement {
                       <span
                         className={`status-dot ${hasStoredKey ? "" : "amber"}`}
                       />
-                      {hasStoredKey ? "已加密存入钥匙串" : "未配置"}
+                      {hasStoredKey
+                        ? "已加密存入钥匙串"
+                        : activePreset.id === "custom_openai"
+                          ? "未配置（无鉴权接口可留空）"
+                          : "未配置"}
                     </span>
                     {testResult && (
                       <span

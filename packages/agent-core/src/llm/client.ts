@@ -120,7 +120,10 @@ async function* streamOpenAiCompatible(
   if (req.maxTokens) {
     body["max_tokens"] = req.maxTokens;
   }
-  if (req.profile.providerId !== "ollama") {
+  if (
+    req.profile.providerId !== "ollama" &&
+    req.profile.providerId !== "custom_openai"
+  ) {
     body["stream_options"] = { include_usage: true };
   }
 
@@ -228,13 +231,17 @@ async function* streamAnthropic(
       : systemText;
   }
 
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "anthropic-version": "2023-06-01",
+  };
+  if (req.apiKey && req.apiKey.trim().length > 0) {
+    headers["x-api-key"] = req.apiKey.trim();
+  }
+
   const res = await fetch(endpoint, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": req.apiKey?.trim() ?? "",
-      "anthropic-version": "2023-06-01",
-    },
+    headers,
     body: JSON.stringify(payload),
     signal: req.signal,
   });
@@ -292,8 +299,9 @@ async function* streamGemini(
   req: LlmCompletionRequest,
   baseUrl: string,
 ): AsyncGenerator<LlmStreamChunk> {
-  const key = encodeURIComponent(req.apiKey?.trim() ?? "");
-  const endpoint = `${trimTrailingSlash(baseUrl)}/v1beta/models/${encodeURIComponent(req.profile.model)}:streamGenerateContent?alt=sse&key=${key}`;
+  const key = req.apiKey?.trim() ?? "";
+  const query = key.length > 0 ? `alt=sse&key=${encodeURIComponent(key)}` : "alt=sse";
+  const endpoint = `${trimTrailingSlash(baseUrl)}/v1beta/models/${encodeURIComponent(req.profile.model)}:streamGenerateContent?${query}`;
 
   const systemText = req.messages
     .filter((m) => m.role === "system")
@@ -405,7 +413,7 @@ export class UnifiedLlmClient {
       throw new Error(`API key is required for provider "${preset.name}"`);
     }
 
-    const protocol: LlmProtocol = preset.protocol;
+    const protocol: LlmProtocol = req.profile.protocol ?? preset.protocol;
     switch (protocol) {
       case "openai_compatible":
         yield* streamOpenAiCompatible(req, baseUrl);

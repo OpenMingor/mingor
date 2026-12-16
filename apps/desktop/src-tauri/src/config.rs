@@ -22,6 +22,8 @@ pub struct ModelProfile {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +173,7 @@ impl Default for MingorConfig {
                     provider_id: "deepseek".into(),
                     model: "deepseek-chat".into(),
                     base_url: Some("https://api.deepseek.com/v1".into()),
+                    protocol: None,
                 },
                 fast_brain_profile: None,
                 action_brain_profile: None,

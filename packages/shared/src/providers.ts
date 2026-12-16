@@ -147,14 +147,14 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   },
   {
     id: "custom_openai",
-    name: "自定义 OpenAI 兼容网关",
+    name: "自定义",
     region: "global",
     protocol: "openai_compatible",
     defaultBaseUrl: "https://api.openai.com/v1",
     defaultFastModel: "gpt-4o-mini",
     defaultActionModel: "gpt-4o",
-    requiresApiKey: true,
-    description: "适配任意自建 vLLM / LiteLLM / OneAPI 兼容端点",
+    requiresApiKey: false,
+    description: "自由配置任意协议、接口地址、模型名称与可选 API Key",
   },
 ] as const;
 
@@ -168,8 +168,9 @@ export function getProviderPreset(id: LlmProviderId): ProviderPreset {
 
 export const ModelProfileSchema = z.object({
   providerId: LlmProviderIdSchema,
-  model: z.string().min(1),
-  baseUrl: z.string().url().optional(),
+  model: z.string().trim().min(1),
+  baseUrl: z.string().trim().url().optional(),
+  protocol: LlmProtocolSchema.optional(),
 });
 export type ModelProfile = z.infer<typeof ModelProfileSchema>;
 
