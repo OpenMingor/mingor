@@ -19,6 +19,9 @@ describe("@mingor/shared schemas", () => {
     expect(parsed.costPolicy.keepRawVisualHistorySteps).toBeLessThanOrEqual(1);
     expect(parsed.modelRouting.simpleMode).toBe(true);
     expect(parsed.modelRouting.decisionPlaneMode).toBe("auto_fallback");
+    expect(parsed.voiceEngine.enableBargeIn).toBe(true);
+    expect(parsed.voiceEngine.sttMode).toBe("system_browser");
+    expect(parsed.voiceEngine.ttsMode).toBe("system_speech");
   });
 
   it("includes domestic, global, and key-free local Ollama provider presets", () => {

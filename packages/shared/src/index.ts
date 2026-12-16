@@ -3,8 +3,13 @@ import {
   ModelRoutingConfigSchema,
   createDefaultModelRoutingConfig,
 } from "./providers.js";
+import {
+  VoiceEngineConfigSchema,
+  createDefaultVoiceEngineConfig,
+} from "./voice.js";
 
 export * from "./providers.js";
+export * from "./voice.js";
 
 export const OrbStateSchema = z.enum([
   "idle",
@@ -98,6 +103,7 @@ export const MingorConfigSchema = z.object({
   orbSizePx: z.number().int().min(40).max(96),
   costPolicy: TokenBudgetPolicySchema,
   modelRouting: ModelRoutingConfigSchema,
+  voiceEngine: VoiceEngineConfigSchema,
   privacyBlacklistApps: z.array(z.string().min(1)),
 });
 export type MingorConfig = z.infer<typeof MingorConfigSchema>;
@@ -151,6 +157,7 @@ export function createDefaultConfig(): MingorConfig {
     orbSizePx: 68,
     costPolicy: createBudgetPolicyForPreset("balanced"),
     modelRouting: createDefaultModelRoutingConfig(),
+    voiceEngine: createDefaultVoiceEngineConfig(),
     privacyBlacklistApps: [
       "1Password",
       "Bitwarden",
