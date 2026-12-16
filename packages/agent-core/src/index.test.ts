@@ -15,6 +15,7 @@ import {
   SkillCacheEngine,
   SteerableTaskQueue,
   UnifiedLlmClient,
+  VoiceApiClient,
   buildDesktopAwareSystemPrompt,
   parsePlannedActions,
   startAuthenticatedSidecar,
@@ -1063,5 +1064,42 @@ describe("@mingor/agent-core", () => {
     expect(body).not.toContain('"type":"approval_required"');
     expect(body).toContain("Blocked high-risk shell command");
     expect(body).toContain("点击已自动执行，危险删除已被红灯拦截。");
+  });
+
+  it("falls back to /v1/audio/speech on 404 and sniffs WAV magic bytes when server returns octet-stream", async () => {
+    const requestedPaths: string[] = [];
+    const fakeWav = Buffer.concat([
+      Buffer.from("RIFF"),
+      Buffer.alloc(4),
+      Buffer.from("WAVEfmt "),
+      Buffer.alloc(16),
+    ]);
+
+    const mockTts = await startMockServer((req, res) => {
+      requestedPaths.push(req.url ?? "");
+      if (req.url === "/v1/audio/speech") {
+        res.writeHead(200, { "Content-Type": "application/octet-stream" });
+        res.end(fakeWav);
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not Found");
+    });
+
+    const cfg = createDefaultConfig();
+    cfg.voiceEngine.ttsMode = "openai_compatible";
+    cfg.voiceEngine.ttsBaseUrl = mockTts.url; // intentionally omits /v1
+
+    const client = new VoiceApiClient();
+    const out = await client.synthesize({
+      text: "明哥语音测试",
+      voiceConfig: cfg.voiceEngine,
+    });
+
+    expect(requestedPaths).toEqual(["/audio/speech", "/v1/audio/speech"]);
+    expect(out.mimeType).toBe("audio/wav");
+    expect(Buffer.from(out.audioBase64, "base64").subarray(0, 4).toString()).toBe(
+      "RIFF",
+    );
   });
 });

@@ -38,6 +38,39 @@ function extensionForMime(mime: string): string {
   return "webm";
 }
 
+function detectAudioMimeType(buf: Buffer, headerMime: string | null): string {
+  if (
+    headerMime &&
+    headerMime.toLowerCase().startsWith("audio/") &&
+    !headerMime.includes("octet-stream")
+  ) {
+    return headerMime.split(";")[0]!.trim();
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WAVE"
+  ) {
+    return "audio/wav";
+  }
+  if (buf.length >= 4 && buf.subarray(0, 4).toString("ascii") === "OggS") {
+    return "audio/ogg";
+  }
+  if (buf.length >= 4 && buf.subarray(0, 4).toString("ascii") === "fLaC") {
+    return "audio/flac";
+  }
+  return "audio/mpeg";
+}
+
+function buildAudioEndpoints(baseUrl: string, suffix: string): string[] {
+  const clean = trimTrailingSlash(baseUrl);
+  const urls = [`${clean}${suffix}`];
+  if (!/\/v\d+$/.test(clean)) {
+    urls.push(`${clean}/v1${suffix}`);
+  }
+  return urls;
+}
+
 /**
  * OpenAI-compatible STT (/audio/transcriptions) & TTS (/audio/speech) client.
  * Works with OpenAI, Groq Whisper Turbo, SiliconFlow SenseVoice/CosyVoice,
@@ -46,39 +79,55 @@ function extensionForMime(mime: string): string {
 export class VoiceApiClient {
   async transcribe(req: TranscribeRequest): Promise<TranscribeResult> {
     const started = performance.now();
-    const baseUrl = trimTrailingSlash(
+    const endpoints = buildAudioEndpoints(
       req.voiceConfig.sttBaseUrl ?? "https://api.openai.com/v1",
+      "/audio/transcriptions",
     );
-    const endpoint = `${baseUrl}/audio/transcriptions`;
 
     const binary = Buffer.from(req.audioBase64, "base64");
     const ext = extensionForMime(req.mimeType);
-    const form = new FormData();
-    form.append(
-      "file",
-      new Blob([binary], { type: req.mimeType }),
-      `utterance.${ext}`,
-    );
-    form.append("model", req.voiceConfig.sttModel);
-    if (req.voiceConfig.sttLanguage) {
-      form.append("language", req.voiceConfig.sttLanguage.split("-")[0] ?? "zh");
-    }
-
     const headers: Record<string, string> = {};
     if (req.apiKey && req.apiKey.trim().length > 0) {
       headers["Authorization"] = `Bearer ${req.apiKey.trim()}`;
     }
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: form,
-      signal: req.signal,
-    });
+    let res: Response | null = null;
+    let lastErr = "STT request failed";
+    for (let i = 0; i < endpoints.length; i += 1) {
+      const form = new FormData();
+      form.append(
+        "file",
+        new Blob([binary], { type: req.mimeType }),
+        `utterance.${ext}`,
+      );
+      form.append("model", req.voiceConfig.sttModel);
+      if (req.voiceConfig.sttLanguage) {
+        form.append(
+          "language",
+          req.voiceConfig.sttLanguage.split("-")[0] ?? "zh",
+        );
+      }
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`STT request failed (${res.status}): ${errText.slice(0, 260)}`);
+      const attempt = await fetch(endpoints[i]!, {
+        method: "POST",
+        headers,
+        body: form,
+        signal: req.signal,
+      });
+      if (attempt.ok) {
+        res = attempt;
+        break;
+      }
+      const errText = await attempt.text().catch(() => attempt.statusText);
+      lastErr = `STT request failed (${attempt.status}): ${errText.slice(0, 260)}`;
+      if (attempt.status === 404 && i + 1 < endpoints.length) {
+        continue;
+      }
+      throw new Error(lastErr);
+    }
+
+    if (!res) {
+      throw new Error(lastErr);
     }
 
     const payload = (await res.json()) as { text?: string };
@@ -90,10 +139,10 @@ export class VoiceApiClient {
 
   async synthesize(req: SynthesizeRequest): Promise<SynthesizeResult> {
     const started = performance.now();
-    const baseUrl = trimTrailingSlash(
+    const endpoints = buildAudioEndpoints(
       req.voiceConfig.ttsBaseUrl ?? "https://api.openai.com/v1",
+      "/audio/speech",
     );
-    const endpoint = `${baseUrl}/audio/speech`;
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -102,28 +151,43 @@ export class VoiceApiClient {
       headers["Authorization"] = `Bearer ${req.apiKey.trim()}`;
     }
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model: req.voiceConfig.ttsModel,
-        input: req.text,
-        voice: req.voiceConfig.ttsVoice,
-        speed: req.voiceConfig.ttsSpeed,
-        response_format: "mp3",
-      }),
-      signal: req.signal,
+    const bodyJson = JSON.stringify({
+      model: req.voiceConfig.ttsModel,
+      input: req.text,
+      voice: req.voiceConfig.ttsVoice,
+      speed: req.voiceConfig.ttsSpeed,
+      response_format: "mp3",
     });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`TTS request failed (${res.status}): ${errText.slice(0, 260)}`);
+    let res: Response | null = null;
+    let lastErr = "TTS request failed";
+    for (let i = 0; i < endpoints.length; i += 1) {
+      const attempt = await fetch(endpoints[i]!, {
+        method: "POST",
+        headers,
+        body: bodyJson,
+        signal: req.signal,
+      });
+      if (attempt.ok) {
+        res = attempt;
+        break;
+      }
+      const errText = await attempt.text().catch(() => attempt.statusText);
+      lastErr = `TTS request failed (${attempt.status}): ${errText.slice(0, 260)}`;
+      if (attempt.status === 404 && i + 1 < endpoints.length) {
+        continue;
+      }
+      throw new Error(lastErr);
     }
 
-    const arrayBuf = await res.arrayBuffer();
-    const mimeType = res.headers.get("content-type") ?? "audio/mpeg";
+    if (!res) {
+      throw new Error(lastErr);
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    const mimeType = detectAudioMimeType(buf, res.headers.get("content-type"));
     return {
-      audioBase64: Buffer.from(arrayBuf).toString("base64"),
+      audioBase64: buf.toString("base64"),
       mimeType,
       latencyMs: Math.round(performance.now() - started),
     };

@@ -30,6 +30,7 @@ import {
   listenHudNotice,
   listenOrbMoved,
   listenOrbState,
+  listenTurnChannel,
   listenVoiceHotkey,
   loadAppConfig,
   openDesktopWindow,
@@ -73,23 +74,24 @@ function splitThinkingAndAnswer(raw: string): {
   let cursor = 0;
 
   while (cursor < raw.length) {
+    const slice = raw.slice(cursor);
     if (!inThink) {
-      const openIdx = raw.indexOf("<think>", cursor);
-      if (openIdx === -1) {
-        answer += raw.slice(cursor);
+      const openMatch = slice.match(/<think(?:ing)?>/i);
+      if (!openMatch || openMatch.index === undefined) {
+        answer += slice;
         break;
       }
-      answer += raw.slice(cursor, openIdx);
-      cursor = openIdx + 7;
+      answer += slice.slice(0, openMatch.index);
+      cursor += openMatch.index + openMatch[0].length;
       inThink = true;
     } else {
-      const closeIdx = raw.indexOf("</think>", cursor);
-      if (closeIdx === -1) {
-        thinking += raw.slice(cursor);
+      const closeMatch = slice.match(/<\/think(?:ing)?>/i);
+      if (!closeMatch || closeMatch.index === undefined) {
+        thinking += slice;
         break;
       }
-      thinking += raw.slice(cursor, closeIdx);
-      cursor = closeIdx + 8;
+      thinking += slice.slice(0, closeMatch.index);
+      cursor += closeMatch.index + closeMatch[0].length;
       inThink = false;
     }
   }
@@ -188,6 +190,7 @@ export function OrbWindow(): React.ReactElement {
   const activeTurnIdRef = useRef<string | null>(null);
   const rawAnswerStreamRef = useRef<string>("");
   const spokenAnswerLenRef = useRef<number>(0);
+  const lastToolOutcomeRef = useRef<string>("");
 
   const hasExpandedOverlay =
     Boolean(pendingApproval) ||
@@ -270,17 +273,16 @@ export function OrbWindow(): React.ReactElement {
     }
 
     setOrbState("listening");
-    setHudMeta("LISTENING");
-    setHudText(t.listeningHint);
-    setShowHud(true);
+    setShowHud(false);
+    setTraceExpanded(false);
+    setProcessLine(`🎤 ${t.listeningHint}`);
 
     await mic.start(
       cfg.voiceEngine,
       { autoStopOnSilence: cfg.micTriggerMode !== "push_to_talk" },
       {
         onInterimTranscript: (interim) => {
-          setHudText(interim);
-          setShowHud(true);
+          setProcessLine(`🎤 ${interim}`);
         },
         onFinalTranscript: (finalText) => {
           setOrbState("thinking");
@@ -306,18 +308,21 @@ export function OrbWindow(): React.ReactElement {
         onNativeCapturedNoStt: (secs) => {
           const curT = msgRef.current.orb;
           setOrbState("idle");
+          setProcessLine("");
           setHudMeta(curT.nativeAudioReadyTitle);
           setHudText(curT.nativeAudioReadyBody(secs));
           setShowHud(true);
         },
         onInfo: (message) => {
           setOrbState("idle");
+          setProcessLine("");
           setHudMeta(msgRef.current.orb.nativeAudioReadyTitle);
           setHudText(message);
           setShowHud(true);
         },
         onError: (message) => {
           setOrbState("idle");
+          setProcessLine("");
           setHudMeta(msgRef.current.orb.voiceTipTitle);
           setHudText(message);
           setShowHud(true);
@@ -332,6 +337,7 @@ export function OrbWindow(): React.ReactElement {
       mic.stop();
       if (orbStateRef.current === "listening") {
         setOrbState("idle");
+        setProcessLine("");
       }
     }
   }, []);
@@ -366,6 +372,16 @@ export function OrbWindow(): React.ReactElement {
 
   useEffect(() => {
     let alive = true;
+    ttsRef.current?.setErrorHandler((errMsg) => {
+      if (!alive) return;
+      setTraceLines((prev) => [
+        ...prev.slice(-14),
+        `⚠️ TTS: ${errMsg.slice(0, 180)}`,
+      ]);
+      setHudMeta((prev) =>
+        prev.includes("TTS ✕") ? prev : prev ? `${prev} · TTS ✕` : "TTS ✕",
+      );
+    });
     void loadAppConfig()
       .then((cfg) => {
         if (alive) setConfig(cfg);
@@ -374,6 +390,11 @@ export function OrbWindow(): React.ReactElement {
 
     const cleanups: Array<() => void> = [
       subscribeAsync(() => listenConfigUpdated((cfg) => setConfig(cfg))),
+      subscribeAsync(() =>
+        listenTurnChannel((channel) => {
+          lastTurnChannelRef.current = channel;
+        }),
+      ),
       subscribeAsync(() =>
         listenOrbState((st) => {
           if (st !== "idle") wakeCompanion();
@@ -429,6 +450,7 @@ export function OrbWindow(): React.ReactElement {
             activeTurnIdRef.current = evt.turnId;
             rawAnswerStreamRef.current = "";
             spokenAnswerLenRef.current = 0;
+            lastToolOutcomeRef.current = "";
             setProcessLine("");
             setTraceLines([`⚡ ${evt.actionLabel} (${evt.latencyMs}ms)`]);
             setTraceExpanded(false);
@@ -478,6 +500,7 @@ export function OrbWindow(): React.ReactElement {
             setPendingApproval(null);
             const prefix = evt.ok ? "✓" : "✕";
             const oneLine = evt.summary.replace(/\s+/g, " ").trim().slice(0, 96);
+            lastToolOutcomeRef.current = `${prefix} ${evt.toolName}: ${evt.summary.slice(0, 220)}`;
             setProcessLine(`${prefix} ${evt.toolName} · ${oneLine}`);
             setTraceLines((prev) => [
               ...prev.slice(-14),
@@ -487,6 +510,7 @@ export function OrbWindow(): React.ReactElement {
             activeTurnIdRef.current = evt.turnId;
             rawAnswerStreamRef.current = "";
             spokenAnswerLenRef.current = 0;
+            lastToolOutcomeRef.current = "";
             ttsRef.current?.stop();
             setHudText("");
             setHudMeta(`${evt.modelUsed}`);
@@ -506,6 +530,7 @@ export function OrbWindow(): React.ReactElement {
               activeTurnIdRef.current = evt.turnId;
               rawAnswerStreamRef.current = evt.text;
               spokenAnswerLenRef.current = 0;
+              lastToolOutcomeRef.current = "";
             } else {
               if (!activeTurnIdRef.current && evt.turnId) {
                 activeTurnIdRef.current = evt.turnId;
@@ -557,6 +582,19 @@ export function OrbWindow(): React.ReactElement {
             );
           } else if (evt.type === "done") {
             setProcessLine("");
+            const finalClean = splitThinkingAndAnswer(
+              rawAnswerStreamRef.current,
+            ).answer;
+            if (!finalClean && lastToolOutcomeRef.current) {
+              setHudText(lastToolOutcomeRef.current);
+              setShowHud(true);
+              if (shouldSpeak) {
+                ttsRef.current?.pushDelta(
+                  lastToolOutcomeRef.current,
+                  cfg.voiceEngine,
+                );
+              }
+            }
             if (shouldSpeak) {
               ttsRef.current?.flush(cfg.voiceEngine);
             }
@@ -573,6 +611,7 @@ export function OrbWindow(): React.ReactElement {
 
     return () => {
       alive = false;
+      ttsRef.current?.setErrorHandler(null);
       micRef.current?.stop();
       ttsRef.current?.stop();
       for (const cleanup of cleanups) cleanup();
@@ -809,7 +848,9 @@ export function OrbWindow(): React.ReactElement {
   };
 
   const isListening = orbState === "listening";
-  const showStateChip = orbState !== "idle" || idleAsleep;
+  const showingTickerPill = !pendingApproval && !showHud && Boolean(processLine);
+  const showStateChip =
+    !showingTickerPill && (orbState !== "idle" || idleAsleep);
 
   const overlayPanel = (
     <>

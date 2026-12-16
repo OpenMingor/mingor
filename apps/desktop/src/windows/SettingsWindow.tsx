@@ -1289,12 +1289,26 @@ export function SettingsWindow(): React.ReactElement {
                     <button
                       type="button"
                       className="btn-secondary"
-                      onClick={() =>
+                      onClick={async () => {
+                        if (
+                          config.voiceEngine.ttsMode === "openai_compatible" &&
+                          voiceTtsKeyDraft.trim()
+                        ) {
+                          await saveProviderSecret(
+                            "voice_tts",
+                            voiceTtsKeyDraft.trim(),
+                          );
+                          setVoiceTtsKeyDraft("");
+                          setConfiguredKeys(await listConfiguredProviders());
+                        }
+                        previewPlayer.setErrorHandler((errMsg) => {
+                          setStatusBanner(`TTS ERR · ${errMsg.slice(0, 120)}`);
+                        });
                         previewPlayer.speakImmediate(
                           msg.companion.previewPhrase,
                           config.voiceEngine,
-                        )
-                      }
+                        );
+                      }}
                     >
                       {msg.companion.previewSpeak}
                     </button>

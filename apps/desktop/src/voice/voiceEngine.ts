@@ -64,6 +64,11 @@ export class StreamingSpeechPlayer {
   private speaking = false;
   private activeAudio: HTMLAudioElement | null = null;
   private generationId = 0;
+  private onErrorCb: ((message: string) => void) | null = null;
+
+  setErrorHandler(cb: ((message: string) => void) | null): void {
+    this.onErrorCb = cb;
+  }
 
   isSpeaking(): boolean {
     return this.speaking;
@@ -173,8 +178,9 @@ export class StreamingSpeechPlayer {
         };
         void audio.play().catch(() => resolve());
       });
-    } catch {
-      // Fall back silently rather than crashing speech loop
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.onErrorCb?.(msg);
     }
   }
 }

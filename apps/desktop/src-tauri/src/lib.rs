@@ -1230,6 +1230,7 @@ async fn run_autonomous_agent(
         .map(|g| g.clone())
         .unwrap_or_default();
     let user_text_snapshot = turn.text.clone();
+    let _ = app.emit("mingor://turn-channel", &turn.input_channel);
 
     state.takeover.reset();
     state.kill_switch.arm_for_acting();
@@ -1334,6 +1335,7 @@ async fn submit_user_turn(
     };
 
     let _ = app.emit("mingor://orb-state", "thinking");
+    let _ = app.emit("mingor://turn-channel", &turn.input_channel);
 
     // Allow Tier 0 deterministic local commands to run even in 0-Key mode
     let maybe_tier0 = cfg.cost_policy.enable_local_tier0_rules

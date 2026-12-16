@@ -445,6 +445,15 @@ export async function listenHudNotice(
   return listen<string>("mingor://hud-notice", (e) => cb(e.payload));
 }
 
+export async function listenTurnChannel(
+  cb: (channel: "voice" | "text") => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string>("mingor://turn-channel", (e) =>
+    cb(e.payload === "voice" ? "voice" : "text"),
+  );
+}
+
 /**
  * Race-safe wrapper for async Tauri event listeners inside React effects.
  * Guarantees that if React StrictMode (or fast unmount) runs cleanup before
