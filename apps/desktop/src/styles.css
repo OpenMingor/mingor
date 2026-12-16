@@ -986,16 +986,43 @@ pre,
   flex: 1;
 }
 
+.keychain-feedback-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .keychain-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 11px;
   color: var(--accent-emerald);
+  white-space: nowrap;
 }
 
 .keychain-status.muted {
   color: var(--text-muted);
+}
+
+.test-result-pill {
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.test-result-pill.ok {
+  background: rgba(52, 211, 153, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  color: var(--accent-emerald);
+}
+
+.test-result-pill.err {
+  background: rgba(248, 113, 113, 0.1);
+  border: 1px solid rgba(248, 113, 113, 0.3);
+  color: #fca5a5;
 }
 
 /* Linear-style Control Rows & Switches */

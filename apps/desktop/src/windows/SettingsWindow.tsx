@@ -204,6 +204,13 @@ export function SettingsWindow(): React.ReactElement {
     setTesting(true);
     setTestResult(null);
     try {
+      // Auto-save unsaved API key draft into OS keychain before testing
+      if (activePreset.id !== "ollama" && apiKeyDraft.trim()) {
+        await saveProviderSecret(activePreset.id, apiKeyDraft.trim());
+        setApiKeyDraft("");
+        const list = await listConfiguredProviders();
+        setConfiguredKeys(list);
+      }
       const profile = config.modelRouting.defaultProfile;
       const res = await testProviderConnection({
         ...profile,
@@ -627,14 +634,7 @@ export function SettingsWindow(): React.ReactElement {
                       {testing ? msg.models.testing : msg.models.test}
                     </button>
                   </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                    }}
-                  >
+                  <div className="keychain-feedback-col">
                     <span
                       className={`keychain-status ${hasStoredKey ? "" : "muted"}`}
                     >
@@ -648,15 +648,17 @@ export function SettingsWindow(): React.ReactElement {
                           : msg.models.notConfigured}
                     </span>
                     {testResult && (
-                      <span
+                      <div
                         className={
-                          testResult.ok ? "inline-ok mono" : "inline-err mono"
+                          testResult.ok
+                            ? "test-result-pill ok mono"
+                            : "test-result-pill err mono"
                         }
                       >
                         {testResult.ok
                           ? `OK · ${testResult.latencyMs}ms`
                           : `ERR · ${testResult.message}`}
-                      </span>
+                      </div>
                     )}
                   </div>
                 </div>
