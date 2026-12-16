@@ -2,14 +2,15 @@ import React, { useState } from "react";
 import { isTauriRuntime } from "./bridge";
 import { CommandBarWindow } from "./windows/CommandBarWindow";
 import { OrbWindow } from "./windows/OrbWindow";
+import { PipStageWindow } from "./windows/PipStageWindow";
 import { SettingsWindow } from "./windows/SettingsWindow";
 
-type WindowMode = "orb" | "command-bar" | "settings";
+type WindowMode = "orb" | "command-bar" | "pip-stage" | "settings";
 
 function resolveInitialWindow(): WindowMode {
   const params = new URLSearchParams(window.location.search);
   const w = params.get("window");
-  if (w === "command-bar" || w === "settings" || w === "orb") {
+  if (w === "command-bar" || w === "settings" || w === "pip-stage" || w === "orb") {
     return w;
   }
   return "orb";
@@ -24,7 +25,7 @@ export function App(): React.ReactElement {
       {inBrowserPreview && (
         <div className="browser-preview-switcher">
           <span>浏览器预览模式：</span>
-          {(["orb", "command-bar", "settings"] as const).map((m) => (
+          {(["orb", "command-bar", "pip-stage", "settings"] as const).map((m) => (
             <button
               key={m}
               type="button"
@@ -39,6 +40,7 @@ export function App(): React.ReactElement {
 
       {windowMode === "orb" && <OrbWindow />}
       {windowMode === "command-bar" && <CommandBarWindow />}
+      {windowMode === "pip-stage" && <PipStageWindow />}
       {windowMode === "settings" && <SettingsWindow />}
     </>
   );

@@ -204,6 +204,9 @@ export function OrbWindow(): React.ReactElement {
         setHudText("");
         setHudMeta(`${evt.providerUsed}/${evt.modelUsed} · ${evt.target}`);
         setShowHud(true);
+        if (evt.target === "virtual_browser") {
+          void openDesktopWindow("pip-stage");
+        }
       } else if (evt.type === "delta") {
         setHudText((prev) => prev + evt.text);
         setShowHud(true);
@@ -437,6 +440,14 @@ export function OrbWindow(): React.ReactElement {
           title="一键切换静音办公浮窗"
         >
           {config.outputMode === "silent_hud" ? "静音中" : "语音/跟随"}
+        </button>
+        <button
+          type="button"
+          className="dock-btn"
+          onClick={() => void openDesktopWindow("pip-stage")}
+          title="打开画中画虚拟浏览器（不抢主屏鼠标）"
+        >
+          小窗
         </button>
         <button
           type="button"

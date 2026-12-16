@@ -13,6 +13,7 @@ import {
   type McpServerConfig,
   type MicTriggerMode,
   type MingorConfig,
+  type MingorSkill,
   type OutputMode,
   type SttMode,
   type TtsMode,
@@ -21,10 +22,13 @@ import { StreamingSpeechPlayer } from "../voice/voiceEngine";
 import {
   clearAuditTimeline,
   deleteProviderSecret,
+  deleteSkill,
   executeGuardedTool,
   getAuditTimeline,
   listConfiguredProviders,
+  listSkills,
   loadAppConfig,
+  replaySkill,
   saveAppConfig,
   saveProviderSecret,
   testProviderConnection,
@@ -51,6 +55,7 @@ export function SettingsWindow(): React.ReactElement {
   const [mcpCommand, setMcpCommand] = useState("npx");
   const [mcpArgs, setMcpArgs] = useState("-y @modelcontextprotocol/server-filesystem");
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [skills, setSkills] = useState<MingorSkill[]>([]);
   const previewPlayer = useMemo(() => new StreamingSpeechPlayer(), []);
 
   useEffect(() => {
@@ -59,8 +64,12 @@ export function SettingsWindow(): React.ReactElement {
   }, []);
 
   const refreshAudit = async () => {
-    const entries = await getAuditTimeline();
+    const [entries, savedSkills] = await Promise.all([
+      getAuditTimeline(),
+      listSkills(),
+    ]);
     setAuditEntries(entries);
+    setSkills(savedSkills);
   };
 
   useEffect(() => {
@@ -774,6 +783,56 @@ export function SettingsWindow(): React.ReactElement {
                         </span>
                       </div>
                       <div className="audit-summary">{entry.resultSummary}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="form-card" style={{ marginTop: 16 }}>
+              <div className="test-row" style={{ justifyContent: "space-between" }}>
+                <strong>确定性高频技能缓存（Skill Caching · 0 Token 回放）</strong>
+                <span className="hint-text">在小窗点击「存技能」即可沉淀</span>
+              </div>
+              {skills.length === 0 ? (
+                <div className="hint-text">
+                  暂无已录制技能。可在画中画虚拟小窗打开常用网页后点击「存技能」，下次 0 Token 极速回放。
+                </div>
+              ) : (
+                <div className="audit-list">
+                  {skills.map((sk) => (
+                    <div key={sk.id} className="audit-item risk-read_only">
+                      <div className="audit-top">
+                        <strong>
+                          {sk.name}（已回放 {sk.replayCount} 次）
+                        </strong>
+                        <div className="option-row">
+                          <button
+                            type="button"
+                            className="mini-btn active"
+                            onClick={() => {
+                              void replaySkill(sk.id).then((rep) => {
+                                setStatusBanner(
+                                  `技能回放${rep.ok ? "成功" : "失败"}：执行 ${rep.stepsExecuted ?? 0} 步，消耗 ${rep.tokensSpent ?? 0} Token`,
+                                );
+                                void refreshAudit();
+                              });
+                            }}
+                          >
+                            0-Token 回放
+                          </button>
+                          <button
+                            type="button"
+                            className="mini-btn"
+                            onClick={() => {
+                              void deleteSkill(sk.id).then(() => void refreshAudit());
+                            }}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                      <div className="audit-summary">{sk.description}</div>
                     </div>
                   ))}
                 </div>

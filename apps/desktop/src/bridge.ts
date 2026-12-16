@@ -5,8 +5,12 @@ import {
   type AuditEntry,
   type ChatStreamEvent,
   type MingorConfig,
+  type MingorSkill,
   type ModelProfile,
   type OrbState,
+  type PipFrameEvent,
+  type PipUserInput,
+  type PrunedDomSnapshot,
   type UserTurnInput,
 } from "@mingor/shared";
 
@@ -51,14 +55,14 @@ export async function saveAppConfig(cfg: MingorConfig): Promise<MingorConfig> {
 }
 
 export async function openDesktopWindow(
-  label: "orb" | "command-bar" | "settings",
+  label: "orb" | "command-bar" | "pip-stage" | "settings",
 ): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_window", { label });
 }
 
 export async function hideDesktopWindow(
-  label: "orb" | "command-bar" | "settings",
+  label: "orb" | "command-bar" | "pip-stage" | "settings",
 ): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("hide_window", { label });
@@ -174,6 +178,70 @@ export async function getAuditTimeline(): Promise<AuditEntry[]> {
 export async function clearAuditTimeline(): Promise<boolean> {
   if (!isTauriRuntime()) return true;
   return invoke<boolean>("clear_audit_timeline");
+}
+
+export async function pipStart(
+  initialUrl?: string,
+): Promise<{ ok?: boolean; state?: string; error?: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: true, state: "agent_running" };
+  }
+  return invoke("pip_start", { initialUrl });
+}
+
+export async function pipNavigate(url: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("pip_navigate", { url });
+}
+
+export async function pipSetTakeover(enabled: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("pip_set_takeover", { enabled });
+}
+
+export async function pipSendInput(input: PipUserInput): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("pip_send_input", { input });
+}
+
+export async function pipCaptureSnapshot(): Promise<PrunedDomSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<PrunedDomSnapshot>("pip_snapshot");
+}
+
+export async function pipStop(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("pip_stop");
+}
+
+export async function listenPipFrame(
+  cb: (evt: PipFrameEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<PipFrameEvent>("mingor://pip-frame", (e) => cb(e.payload));
+}
+
+export async function listSkills(): Promise<MingorSkill[]> {
+  if (!isTauriRuntime()) return [];
+  const res = await invoke<{ skills?: MingorSkill[] }>("list_skills");
+  return res.skills ?? [];
+}
+
+export async function saveSkill(skill: MingorSkill): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("save_skill", { skill });
+}
+
+export async function deleteSkill(id: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("delete_skill", { id });
+}
+
+export async function replaySkill(
+  id: string,
+): Promise<{ ok?: boolean; stepsExecuted?: number; tokensSpent?: number }> {
+  if (!isTauriRuntime()) return { ok: true, stepsExecuted: 1, tokensSpent: 0 };
+  return invoke("replay_skill", { id });
 }
 
 export async function submitUserTurn(
