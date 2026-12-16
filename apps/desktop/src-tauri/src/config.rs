@@ -162,7 +162,7 @@ impl Default for MingorConfig {
             execution_mode: "auto".into(),
             mic_trigger_mode: "push_to_talk".into(),
             orb_theme_id: "mist-wisp".into(),
-            orb_size_px: 72,
+            orb_size_px: 76,
             companion_behavior: CompanionBehaviorConfig::default(),
             cost_policy: TokenBudgetPolicy {
                 preset: "balanced".into(),

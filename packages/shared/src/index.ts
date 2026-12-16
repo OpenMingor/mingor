@@ -121,7 +121,7 @@ export const MingorConfigSchema = z.object({
   executionMode: ExecutionModeSchema,
   micTriggerMode: MicTriggerModeSchema,
   orbThemeId: z.string().min(1),
-  orbSizePx: z.number().int().min(40).max(96),
+  orbSizePx: z.number().int().min(44).max(128),
   companionBehavior: CompanionBehaviorSchema.default({
     eyeTracking: true,
     audioResonance: true,
@@ -183,7 +183,7 @@ export function createDefaultConfig(): MingorConfig {
     executionMode: "auto",
     micTriggerMode: "push_to_talk",
     orbThemeId: "mist-wisp",
-    orbSizePx: 72,
+    orbSizePx: 76,
     companionBehavior: {
       eyeTracking: true,
       audioResonance: true,

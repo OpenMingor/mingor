@@ -946,6 +946,55 @@ export function SettingsWindow(): React.ReactElement {
             <div className="obs-card">
               <div className="control-list">
                 <div className="control-row">
+                  <span className="control-title">
+                    {msg.companion.floatingSize}
+                  </span>
+                  <div className="size-control-group">
+                    <div className="segmented-control">
+                      {(
+                        [
+                          [56, msg.companion.sizePresets[0]],
+                          [76, msg.companion.sizePresets[1]],
+                          [100, msg.companion.sizePresets[2]],
+                          [124, msg.companion.sizePresets[3]],
+                        ] as Array<[number, string]>
+                      ).map(([px, label]) => (
+                        <button
+                          key={px}
+                          type="button"
+                          className={`seg-btn ${Math.abs((config.orbSizePx || 76) - px) <= 6 ? "active" : ""}`}
+                          onClick={() =>
+                            void persistConfig(
+                              { ...config, orbSizePx: px },
+                              `${px}px`,
+                            )
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="range"
+                      min={44}
+                      max={128}
+                      step={2}
+                      className="obs-slider"
+                      value={config.orbSizePx || 76}
+                      onChange={(e) =>
+                        void persistConfig({
+                          ...config,
+                          orbSizePx: Number(e.target.value),
+                        })
+                      }
+                    />
+                    <span className="size-px-readout">
+                      {config.orbSizePx || 76}px
+                    </span>
+                  </div>
+                </div>
+
+                <div className="control-row">
                   <span className="control-title">{msg.companion.eyeTracking}</span>
                   <button
                     type="button"

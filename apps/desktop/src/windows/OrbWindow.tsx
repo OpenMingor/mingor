@@ -28,6 +28,7 @@ import {
   listenChatStream,
   listenConfigUpdated,
   listenHudNotice,
+  listenOrbMoved,
   listenOrbState,
   listenVoiceHotkey,
   loadAppConfig,
@@ -96,8 +97,16 @@ export function OrbWindow(): React.ReactElement {
   msgRef.current = msg;
 
   const orbHostRef = useRef<HTMLDivElement | null>(null);
+  const themeInstanceRef = useRef<ReturnType<typeof registry.create> | null>(
+    null,
+  );
   const pointerOffsetRef = useRef<[number, number]>([0, 0]);
   const dragOffsetRef = useRef<[number, number]>([0, 0]);
+  const moveInertiaRef = useRef<[number, number]>([0, 0]);
+  const lastMoveSampleRef = useRef<{ x: number; y: number; ts: number } | null>(
+    null,
+  );
+  const suppressMoveUntilRef = useRef<number>(0);
   const dragTrackRef = useRef<{
     active: boolean;
     startedDrag: boolean;
@@ -105,6 +114,11 @@ export function OrbWindow(): React.ReactElement {
     startY: number;
   }>({ active: false, startedDrag: false, startX: 0, startY: 0 });
   const lastInteractionAtRef = useRef<number>(Date.now());
+
+  const orbSizePx = Math.max(44, Math.min(128, config.orbSizePx || 76));
+  const canvasSize = Math.round(
+    Math.max(112, Math.min(268, orbSizePx * 2.1)),
+  );
 
   const orbStateRef = useRef<OrbState>(orbState);
   orbStateRef.current = orbState;
@@ -121,10 +135,12 @@ export function OrbWindow(): React.ReactElement {
     Boolean(pendingApproval) || showHud || Boolean(contextMenu);
 
   // Dynamically grow/shrink the native frameless orb window so dragging up is
-  // never blocked by an invisible empty area hitting the OS top menu bar.
+  // never blocked by an invisible empty area hitting the OS top menu bar,
+  // and live-resizes immediately whenever the user changes Floating Size.
   useEffect(() => {
     let active = true;
-    void syncOrbWindowLayout(hasExpandedOverlay)
+    suppressMoveUntilRef.current = performance.now() + 220;
+    void syncOrbWindowLayout(hasExpandedOverlay, orbSizePx)
       .then((placement) => {
         if (active) setPopoverPlacement(placement);
       })
@@ -132,7 +148,43 @@ export function OrbWindow(): React.ReactElement {
     return () => {
       active = false;
     };
-  }, [hasExpandedOverlay]);
+  }, [hasExpandedOverlay, orbSizePx]);
+
+  // Listen to native OS window move events so dragging triggers genuine spring
+  // tilt, tail swoosh, and jelly squash-stretch even while OS owns the drag loop.
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void listenOrbMoved(({ x, y }) => {
+      const now = performance.now();
+      if (now < suppressMoveUntilRef.current) {
+        lastMoveSampleRef.current = { x, y, ts: now };
+        return;
+      }
+      const prev = lastMoveSampleRef.current;
+      lastMoveSampleRef.current = { x, y, ts: now };
+      if (!prev) return;
+
+      const dtSec = Math.max(0.008, Math.min(0.1, (now - prev.ts) / 1000));
+      const dx = x - prev.x;
+      const dy = y - prev.y;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+
+      // Ignore huge jumps (e.g. monitor teleport / programmatic reposition)
+      if (Math.hypot(dx, dy) > 260) return;
+
+      const vx = Math.max(-1, Math.min(1, dx / dtSec / 820));
+      const vy = Math.max(-1, Math.min(1, dy / dtSec / 820));
+      moveInertiaRef.current = [
+        moveInertiaRef.current[0] * 0.35 + vx * 0.65,
+        moveInertiaRef.current[1] * 0.35 + vy * 0.65,
+      ];
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   const wakeCompanion = useCallback(() => {
     lastInteractionAtRef.current = Date.now();
@@ -375,15 +427,46 @@ export function OrbWindow(): React.ReactElement {
     if (!host) return;
 
     const theme = registry.create(config.orbThemeId);
+    themeInstanceRef.current = theme;
     theme.mount(host, {
       eyeTracking: config.companionBehavior?.eyeTracking ?? true,
       audioResonance: config.companionBehavior?.audioResonance ?? true,
     });
     const dpr = window.devicePixelRatio || 1;
-    theme.resize(host.clientWidth || 158, host.clientHeight || 158, dpr);
+    theme.resize(canvasSize, canvasSize, dpr);
 
     let rafId = 0;
+    let lastRenderTs = 0;
     const render = (ts: number) => {
+      const dt =
+        lastRenderTs === 0
+          ? 0.016
+          : Math.max(0.004, Math.min(0.05, (ts - lastRenderTs) / 1000));
+      lastRenderTs = ts;
+
+      // Exponentially decay native window move inertia back to rest so the
+      // engine's under-damped spring naturally wobbles & settles on stop.
+      const decay = Math.exp(-dt * 8.5);
+      moveInertiaRef.current = [
+        Math.abs(moveInertiaRef.current[0]) < 0.004
+          ? 0
+          : moveInertiaRef.current[0] * decay,
+        Math.abs(moveInertiaRef.current[1]) < 0.004
+          ? 0
+          : moveInertiaRef.current[1] * decay,
+      ];
+
+      const combinedDrag: [number, number] = [
+        Math.max(
+          -1,
+          Math.min(1, dragOffsetRef.current[0] + moveInertiaRef.current[0]),
+        ),
+        Math.max(
+          -1,
+          Math.min(1, dragOffsetRef.current[1] + moveInertiaRef.current[1]),
+        ),
+      ];
+
       const state = orbStateRef.current;
       const cfg = configRef.current;
       const mic = micRef.current;
@@ -417,7 +500,7 @@ export function OrbWindow(): React.ReactElement {
         bands,
         progress: state === "acting" ? (ts * 0.00028) % 1 : undefined,
         pointerOffset: pointerOffsetRef.current,
-        dragOffset: dragOffsetRef.current,
+        dragOffset: combinedDrag,
         idleAsleep: idleAsleepRef.current,
         eyeTrackingEnabled: cfg.companionBehavior?.eyeTracking ?? true,
         audioResonanceEnabled: cfg.companionBehavior?.audioResonance ?? true,
@@ -430,8 +513,17 @@ export function OrbWindow(): React.ReactElement {
     return () => {
       cancelAnimationFrame(rafId);
       theme.unmount();
+      themeInstanceRef.current = null;
     };
   }, [config.orbThemeId, config.companionBehavior, registry]);
+
+  // Smoothly resize the active canvas buffer whenever Floating Size changes
+  useEffect(() => {
+    const theme = themeInstanceRef.current;
+    if (!theme) return;
+    const dpr = window.devicePixelRatio || 1;
+    theme.resize(canvasSize, canvasSize, dpr);
+  }, [canvasSize]);
 
   const toggleVoiceClick = () => {
     if (micRef.current?.isActive()) {
@@ -648,6 +740,7 @@ export function OrbWindow(): React.ReactElement {
     >
       <div
         className="companion-canvas-shell"
+        style={{ width: canvasSize, height: canvasSize }}
         onPointerDown={handleCompanionPointerDown}
         onPointerMove={handleCompanionPointerMove}
         onPointerUp={handleCompanionPointerUp}

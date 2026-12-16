@@ -69,10 +69,23 @@ export async function saveAppConfig(cfg: MingorConfig): Promise<MingorConfig> {
 
 export async function syncOrbWindowLayout(
   expanded: boolean,
+  orbSizePx?: number,
 ): Promise<"above" | "below"> {
   if (!isTauriRuntime()) return "above";
-  const res = await invoke<string>("sync_orb_window_layout", { expanded });
+  const res = await invoke<string>("sync_orb_window_layout", {
+    expanded,
+    orbSizePx,
+  });
   return res === "below" ? "below" : "above";
+}
+
+export async function listenOrbMoved(
+  cb: (pos: { x: number; y: number }) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<{ x: number; y: number }>("mingor://orb-moved", (e) =>
+    cb(e.payload),
+  );
 }
 
 export async function openDesktopWindow(

@@ -89,6 +89,8 @@ export interface UiMessages {
     title: string;
     formSection: string;
     auroraSkin: string;
+    floatingSize: string;
+    sizePresets: [string, string, string, string];
     eyeTracking: string;
     audioResonance: string;
     outputMode: string;
@@ -283,6 +285,8 @@ const ZH_CN: UiMessages = {
     title: "语音与灵体",
     formSection: "灵体形态",
     auroraSkin: "流动极光球 (WebGL2)",
+    floatingSize: "悬浮大小",
+    sizePresets: ["小", "中", "大", "超大"],
     eyeTracking: "眼神追随",
     audioResonance: "声波律动",
     outputMode: "输出模式",
@@ -485,6 +489,8 @@ const EN_US: UiMessages = {
     title: "Voice & Companion",
     formSection: "Companion Form",
     auroraSkin: "Aurora Fluid (WebGL2)",
+    floatingSize: "Floating Size",
+    sizePresets: ["S", "M", "L", "XL"],
     eyeTracking: "Eye Tracking",
     audioResonance: "Audio Resonance",
     outputMode: "Output Mode",
@@ -687,6 +693,8 @@ const JA_JP: UiMessages = {
     title: "音声とコンパニオン",
     formSection: "外観スタイル",
     auroraSkin: "Aurora Fluid (WebGL2)",
+    floatingSize: "表示サイズ",
+    sizePresets: ["小", "中", "大", "特大"],
     eyeTracking: "視線追従",
     audioResonance: "音声波紋連動",
     outputMode: "出力モード",

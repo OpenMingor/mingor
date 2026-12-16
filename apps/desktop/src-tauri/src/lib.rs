@@ -38,15 +38,21 @@ const KNOWN_PROVIDERS: &[&str] = &[
     "voice_tts",
 ];
 
-const ORB_COMPACT_W: f64 = 220.0;
-const ORB_COMPACT_H: f64 = 216.0;
-const ORB_EXPANDED_W: f64 = 340.0;
-const ORB_EXPANDED_H: f64 = 420.0;
+const ORB_POPOVER_EXTRA_H: f64 = 204.0;
+
+fn compute_orb_compact_dims(orb_size_px: u32) -> (f64, f64) {
+    let clamped = (orb_size_px as f64).clamp(44.0, 128.0);
+    let canvas_px = (clamped * 2.1).clamp(112.0, 268.0);
+    let w = canvas_px.max(196.0) + 24.0;
+    let h = canvas_px + 58.0;
+    (w, h)
+}
 
 #[derive(Debug, Clone)]
 pub struct OrbWindowLayoutState {
     pub expanded: bool,
     pub placement: String,
+    pub orb_size_px: u32,
 }
 
 impl Default for OrbWindowLayoutState {
@@ -54,6 +60,7 @@ impl Default for OrbWindowLayoutState {
         Self {
             expanded: false,
             placement: "above".into(),
+            orb_size_px: 76,
         }
     }
 }
@@ -180,9 +187,11 @@ fn sync_orb_window_layout(
     app: AppHandle,
     state: State<'_, AppRuntimeState>,
     expanded: bool,
+    orb_size_px: Option<u32>,
 ) -> Result<String, String> {
     let mut layout = state.orb_layout.lock().map_err(|e| e.to_string())?;
-    if layout.expanded == expanded {
+    let next_size = orb_size_px.unwrap_or(layout.orb_size_px).clamp(44, 128);
+    if layout.expanded == expanded && layout.orb_size_px == next_size {
         return Ok(layout.placement.clone());
     }
 
@@ -211,51 +220,59 @@ fn sync_orb_window_layout(
         _ => (0.0, 0.0, 1920.0, 1080.0),
     };
 
-    let dx = (ORB_EXPANDED_W - ORB_COMPACT_W) / 2.0;
-    let dh = ORB_EXPANDED_H - ORB_COMPACT_H;
+    let (prev_cw, prev_ch) = compute_orb_compact_dims(layout.orb_size_px);
+    let prev_ew = prev_cw.max(340.0);
+    let prev_eh = prev_ch + ORB_POPOVER_EXTRA_H;
+
+    let (next_cw, next_ch) = compute_orb_compact_dims(next_size);
+    let next_ew = next_cw.max(340.0);
+    let next_eh = next_ch + ORB_POPOVER_EXTRA_H;
+
+    // Anchor around the visual center of the companion so resizing or expanding
+    // never jumps the floating sprite unexpectedly.
+    let (prev_w, prev_h) = if layout.expanded {
+        (prev_ew, prev_eh)
+    } else {
+        (prev_cw, prev_ch)
+    };
+    let anchor_cx = lx + prev_w / 2.0;
+    let anchor_sprite_top = if layout.expanded && layout.placement == "above" {
+        ly + (prev_h - prev_ch)
+    } else {
+        ly
+    };
 
     if expanded {
-        // Prefer expanding above the sprite so it stays visually anchored;
-        // if the sprite was dragged near the top edge, flip popovers below instead.
-        let can_expand_above = ly - dh >= mon_top + 28.0;
+        let can_expand_above = anchor_sprite_top - ORB_POPOVER_EXTRA_H >= mon_top + 28.0;
         let (placement, raw_y) = if can_expand_above {
-            ("above".to_string(), ly - dh)
+            ("above".to_string(), anchor_sprite_top - ORB_POPOVER_EXTRA_H)
         } else {
-            ("below".to_string(), ly)
+            ("below".to_string(), anchor_sprite_top)
         };
-        let max_x = (mon_right - ORB_EXPANDED_W - 6.0).max(mon_left + 6.0);
-        let max_y = (mon_bottom - ORB_EXPANDED_H - 6.0).max(mon_top + 28.0);
-        let new_x = (lx - dx).clamp(mon_left + 6.0, max_x);
+        let max_x = (mon_right - next_ew - 6.0).max(mon_left + 6.0);
+        let max_y = (mon_bottom - next_eh - 6.0).max(mon_top + 28.0);
+        let new_x = (anchor_cx - next_ew / 2.0).clamp(mon_left + 6.0, max_x);
         let new_y = raw_y.clamp(mon_top + 28.0, max_y);
 
-        let _ = win.set_size(Size::Logical(LogicalSize::new(
-            ORB_EXPANDED_W,
-            ORB_EXPANDED_H,
-        )));
+        let _ = win.set_size(Size::Logical(LogicalSize::new(next_ew, next_eh)));
         let _ = win.set_position(Position::Logical(LogicalPosition::new(new_x, new_y)));
 
         layout.expanded = true;
         layout.placement = placement.clone();
+        layout.orb_size_px = next_size;
         Ok(placement)
     } else {
-        let raw_y = if layout.placement == "above" {
-            ly + dh
-        } else {
-            ly
-        };
-        let max_x = (mon_right - ORB_COMPACT_W - 6.0).max(mon_left + 6.0);
-        let max_y = (mon_bottom - ORB_COMPACT_H - 6.0).max(mon_top + 28.0);
-        let new_x = (lx + dx).clamp(mon_left + 6.0, max_x);
-        let new_y = raw_y.clamp(mon_top + 28.0, max_y);
+        let max_x = (mon_right - next_cw - 6.0).max(mon_left + 6.0);
+        let max_y = (mon_bottom - next_ch - 6.0).max(mon_top + 28.0);
+        let new_x = (anchor_cx - next_cw / 2.0).clamp(mon_left + 6.0, max_x);
+        let new_y = anchor_sprite_top.clamp(mon_top + 28.0, max_y);
 
-        let _ = win.set_size(Size::Logical(LogicalSize::new(
-            ORB_COMPACT_W,
-            ORB_COMPACT_H,
-        )));
+        let _ = win.set_size(Size::Logical(LogicalSize::new(next_cw, next_ch)));
         let _ = win.set_position(Position::Logical(LogicalPosition::new(new_x, new_y)));
 
         layout.expanded = false;
         layout.placement = "above".into();
+        layout.orb_size_px = next_size;
         Ok("above".into())
     }
 }
@@ -1085,15 +1102,28 @@ pub fn run() {
                 })
                 .build(),
         )
-        .on_window_event(|window, event| {
+        .on_window_event(|window, event| match event {
             // Keep secondary windows reusable by hiding instead of destroying on close
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let label = window.label();
                 if label == "settings" || label == "command-bar" || label == "pip-stage" {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
+            // Stream real OS drag position updates to the floating companion so it
+            // sways, tilts, and trails its tails with genuine inertia during native drags.
+            WindowEvent::Moved(pos) if window.label() == "orb" => {
+                let scale = window.scale_factor().unwrap_or(1.0);
+                let _ = window.emit(
+                    "mingor://orb-moved",
+                    serde_json::json!({
+                        "x": pos.x as f64 / scale,
+                        "y": pos.y as f64 / scale,
+                    }),
+                );
+            }
+            _ => {}
         })
         .setup(move |app| {
             // Register standard OS-safe global shortcuts (never WH_KEYBOARD_LL)

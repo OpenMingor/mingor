@@ -339,18 +339,17 @@ pre,
 }
 
 .companion-canvas-shell {
-  width: 158px;
-  height: 158px;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   position: relative;
+  flex-shrink: 0;
 }
 
 .companion-canvas-host {
-  width: 158px;
-  height: 158px;
+  width: 100%;
+  height: 100%;
 }
 
 .companion-state-chip {
@@ -1109,6 +1108,44 @@ pre,
 .obs-switch.on::after {
   transform: translateX(17px);
   background: #f0f9ff;
+}
+
+/* Obsidian precision slider */
+.size-control-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.obs-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 108px;
+  height: 4px;
+  border-radius: 999px;
+  background: #232836;
+  outline: none;
+  cursor: pointer;
+}
+
+.obs-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #e0f2fe;
+  border: 2px solid #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
+  cursor: pointer;
+}
+
+.size-px-readout {
+  min-width: 38px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 /* Companion Form 4-Card Visual Selector */

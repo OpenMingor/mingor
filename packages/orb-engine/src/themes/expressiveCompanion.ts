@@ -327,6 +327,8 @@ export class ExpressiveCompanionTheme implements OrbThemePlugin {
   private pitchVel = 0;
   private tilt = 0;
   private tiltVel = 0;
+  private squash = 0;
+  private squashVel = 0;
   private smoothAmp = 0.06;
   private tailSway = 0;
   private tailVel = 0;
@@ -490,31 +492,47 @@ export class ExpressiveCompanionTheme implements OrbThemePlugin {
       targetTilt = -0.08;
     }
 
-    // Drag rotation overrides gently with spring elasticity
-    targetYaw += dragX * 0.85;
-    targetPitch += -dragY * 0.55;
-    targetTilt += dragX * 0.24;
+    // Drag inertia drives expressive forward lean, trailing tails, and squash-stretch
+    targetYaw += dragX * 0.72;
+    targetPitch += dragY * 0.42;
+    targetTilt += dragX * 0.38;
+    const targetSquash = clamp(
+      -dragY * 0.16 + Math.abs(dragX) * 0.06,
+      -0.18,
+      0.18,
+    );
 
     if (reduceMotion) {
       this.yaw = targetYaw;
       this.pitch = targetPitch;
       this.tilt = targetTilt;
+      this.squash = 0;
     } else {
-      const k = 68;
-      const d = 11.5;
-      this.yawVel += ((targetYaw - this.yaw) * k - this.yawVel * d) * dt;
+      const kHead = 74;
+      const dHead = 9.5;
+      this.yawVel += ((targetYaw - this.yaw) * kHead - this.yawVel * dHead) * dt;
       this.yaw += this.yawVel * dt;
 
       this.pitchVel +=
-        ((targetPitch - this.pitch) * k - this.pitchVel * d) * dt;
+        ((targetPitch - this.pitch) * kHead - this.pitchVel * dHead) * dt;
       this.pitch += this.pitchVel * dt;
 
-      this.tiltVel += ((targetTilt - this.tilt) * k - this.tiltVel * d) * dt;
+      // Under-damped spring for lively jelly wobble & settle when dragging stops
+      const kTilt = 96;
+      const dTilt = 6.2;
+      this.tiltVel += ((targetTilt - this.tilt) * kTilt - this.tiltVel * dTilt) * dt;
       this.tilt += this.tiltVel * dt;
 
-      // Tail inertia lags opposite to yaw & tilt velocity
-      const tailTarget = -this.yawVel * 0.16 - dragX * 0.35 - this.actingBlend * 0.32;
-      this.tailVel += ((tailTarget - this.tailSway) * 52 - this.tailVel * 8.5) * dt;
+      const kSquash = 115;
+      const dSquash = 6.8;
+      this.squashVel +=
+        ((targetSquash - this.squash) * kSquash - this.squashVel * dSquash) * dt;
+      this.squash += this.squashVel * dt;
+
+      // Flowing wisp tails lag strongly behind motion with soft secondary oscillation
+      const tailTarget =
+        -dragX * 0.92 - this.yawVel * 0.22 - this.actingBlend * 0.34;
+      this.tailVel += ((tailTarget - this.tailSway) * 66 - this.tailVel * 4.6) * dt;
       this.tailSway += this.tailVel * dt;
     }
 
@@ -559,12 +577,12 @@ export class ExpressiveCompanionTheme implements OrbThemePlugin {
       this.drawThinkingOrbit(ctx, cx, cy, scaleUnit, ts, "back");
     }
 
-    // 3. Sculptural 3D body with spring tilt & audio elasticity
+    // 3. Sculptural 3D body with spring tilt, jelly squash/stretch & audio elasticity
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(this.tilt);
-    const stretchX = 1 + audioPulse * 0.55;
-    const stretchY = 1 - audioPulse * 0.25;
+    const stretchX = 1 + audioPulse * 0.55 - this.squash * 0.65;
+    const stretchY = 1 - audioPulse * 0.25 + this.squash;
     ctx.scale(stretchX, stretchY);
 
     if (this.meta.bodyShape === "wisp") {
@@ -894,7 +912,7 @@ export class ExpressiveCompanionTheme implements OrbThemePlugin {
   ): void {
     const waveA = Math.sin(ts * 0.0036) * r * 0.085;
     const waveB = Math.cos(ts * 0.0042 + 1.1) * r * 0.08;
-    const sway = this.tailSway * r * 0.46;
+    const sway = this.tailSway * r * 0.62;
     const tuck = this.sleepBlend;
 
     // Sculptural rounded head + soft side wisp arms + 3 undulating translucent tails
