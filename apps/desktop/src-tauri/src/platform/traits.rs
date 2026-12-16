@@ -11,6 +11,8 @@ pub enum PlatformError {
     KillSwitchEngaged,
     #[error("operation blocked: foreground app is privacy locked ({0})")]
     PrivacyLocked(String),
+    #[error("manual user cursor movement detected; agent yielded control")]
+    UserTakeoverDetected,
     #[error("platform error: {0}")]
     Internal(String),
 }
@@ -170,6 +172,14 @@ pub trait InputController: Send + Sync {
         count: u8,
     ) -> PlatformResult<()>;
     fn type_text(&self, text: &str) -> PlatformResult<()>;
+    fn press_hotkey(&self, modifiers: &[String], key: &str) -> PlatformResult<()>;
+    fn scroll(
+        &self,
+        coord: Option<&DisplayNormalizedCoord>,
+        delta_x: i32,
+        delta_y: i32,
+    ) -> PlatformResult<()>;
+    fn get_cursor_position(&self) -> PlatformResult<(f64, f64)>;
 }
 
 pub trait ApplicationLauncher: Send + Sync {

@@ -101,6 +101,29 @@ impl InputController for MockPlatform {
     fn type_text(&self, _text: &str) -> PlatformResult<()> {
         Ok(())
     }
+
+    fn press_hotkey(&self, _modifiers: &[String], key: &str) -> PlatformResult<()> {
+        if key.trim().is_empty() {
+            return Err(PlatformError::Internal("empty hotkey".into()));
+        }
+        Ok(())
+    }
+
+    fn scroll(
+        &self,
+        coord: Option<&DisplayNormalizedCoord>,
+        _delta_x: i32,
+        _delta_y: i32,
+    ) -> PlatformResult<()> {
+        if let Some(c) = coord {
+            c.validate()?;
+        }
+        Ok(())
+    }
+
+    fn get_cursor_position(&self) -> PlatformResult<(f64, f64)> {
+        Ok((640.0, 400.0))
+    }
 }
 
 impl ApplicationLauncher for MockPlatform {

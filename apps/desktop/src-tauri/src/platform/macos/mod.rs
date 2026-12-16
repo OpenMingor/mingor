@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 use base64::Engine as _;
 #[cfg(target_os = "macos")]
+use std::collections::VecDeque;
+#[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_void};
 #[cfg(target_os = "macos")]
 use std::fs;
@@ -9,14 +11,16 @@ use std::process::Command;
 #[cfg(target_os = "macos")]
 use std::sync::RwLock;
 #[cfg(target_os = "macos")]
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+#[cfg(target_os = "macos")]
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
 use super::traits::{
     AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
     DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
     InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
-    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, UiTreeSnapshot,
+    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, UiTreeNode, UiTreeSnapshot,
 };
 
 #[cfg(target_os = "macos")]
@@ -29,6 +33,51 @@ mod native_cg {
     pub const K_CF_NUMBER_FLOAT64_TYPE: isize = 6;
     pub const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
     pub const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
+
+    pub const K_CG_HID_EVENT_TAP: u32 = 0;
+    pub const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+    pub const K_CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
+    pub const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
+    pub const K_CG_EVENT_RIGHT_MOUSE_UP: u32 = 4;
+    pub const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
+    pub const K_CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
+    pub const K_CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
+
+    pub const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
+    pub const K_CG_MOUSE_BUTTON_RIGHT: u32 = 1;
+    pub const K_CG_MOUSE_BUTTON_CENTER: u32 = 2;
+    pub const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
+    pub const K_CG_SCROLL_EVENT_UNIT_LINE: u32 = 1;
+
+    pub const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x0002_0000;
+    pub const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 0x0004_0000;
+    pub const K_CG_EVENT_FLAG_MASK_ALTERNATE: u64 = 0x0008_0000;
+    pub const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x0010_0000;
+
+    pub const K_AX_ERROR_SUCCESS: i32 = 0;
+    pub const K_AX_VALUE_TYPE_CGPOINT: i32 = 1;
+    pub const K_AX_VALUE_TYPE_CGSIZE: i32 = 2;
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct CGPoint {
+        pub x: f64,
+        pub y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct CGSize {
+        pub width: f64,
+        pub height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct CGRect {
+        pub origin: CGPoint,
+        pub size: CGSize,
+    }
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
@@ -55,6 +104,10 @@ mod native_cg {
             the_type: isize,
             value_ptr: *mut c_void,
         ) -> u8;
+        pub fn CFGetTypeID(cf: *const c_void) -> usize;
+        pub fn CFStringGetTypeID() -> usize;
+        pub fn CFArrayGetTypeID() -> usize;
+        pub fn CFRetain(cf: *const c_void) -> *const c_void;
         pub fn CFRelease(cf: *const c_void);
     }
 
@@ -62,11 +115,51 @@ mod native_cg {
     extern "C" {
         pub fn CGPreflightScreenCaptureAccess() -> bool;
         pub fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
+        pub fn CGMainDisplayID() -> u32;
+        pub fn CGDisplayBounds(display: u32) -> CGRect;
+        pub fn CGEventCreate(source: *const c_void) -> *const c_void;
+        pub fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        pub fn CGEventCreateMouseEvent(
+            source: *const c_void,
+            mouse_type: u32,
+            mouse_cursor_position: CGPoint,
+            mouse_button: u32,
+        ) -> *const c_void;
+        pub fn CGEventCreateKeyboardEvent(
+            source: *const c_void,
+            virtual_key: u16,
+            key_down: bool,
+        ) -> *const c_void;
+        pub fn CGEventKeyboardSetUnicodeString(
+            event: *const c_void,
+            string_length: usize,
+            unicode_string: *const u16,
+        );
+        pub fn CGEventSetFlags(event: *const c_void, flags: u64);
+        pub fn CGEventSetIntegerValueField(event: *const c_void, field: u32, value: i64);
+        pub fn CGEventCreateScrollWheelEvent(
+            source: *const c_void,
+            units: u32,
+            wheel_count: u32,
+            wheel1: i32,
+            ...
+        ) -> *const c_void;
+        pub fn CGEventPost(tap: u32, event: *const c_void);
     }
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         pub fn AXIsProcessTrusted() -> bool;
+        pub fn AXUIElementCreateApplication(pid: i32) -> *const c_void;
+        pub fn AXUIElementCopyAttributeValue(
+            element: *const c_void,
+            attribute: *const c_void,
+            value: *mut *const c_void,
+        ) -> i32;
+        pub fn AXValueGetValue(value: *const c_void, the_type: i32, value_ptr: *mut c_void)
+            -> bool;
+        pub fn AXUIElementGetTypeID() -> usize;
+        pub fn AXValueGetTypeID() -> usize;
     }
 
     pub struct OwnedCf(*const c_void);
@@ -76,6 +169,15 @@ mod native_cg {
             if ptr.is_null() {
                 None
             } else {
+                Some(Self(ptr))
+            }
+        }
+
+        pub fn retain_borrowed(ptr: *const c_void) -> Option<Self> {
+            if ptr.is_null() {
+                None
+            } else {
+                unsafe { CFRetain(ptr) };
                 Some(Self(ptr))
             }
         }
@@ -111,6 +213,9 @@ mod native_cg {
             return None;
         }
         unsafe {
+            if CFGetTypeID(ptr) != CFStringGetTypeID() {
+                return None;
+            }
             let len = CFStringGetLength(ptr);
             if len <= 0 {
                 return Some(String::new());
@@ -197,6 +302,184 @@ mod native_cg {
     pub fn has_accessibility_permission() -> bool {
         unsafe { AXIsProcessTrusted() }
     }
+
+    pub fn main_display_bounds() -> CGRect {
+        unsafe {
+            let id = CGMainDisplayID();
+            CGDisplayBounds(id)
+        }
+    }
+
+    pub fn ax_copy_attr(elem: *const c_void, attr_name: &str) -> Option<OwnedCf> {
+        let key = cf_str(attr_name)?;
+        let mut out: *const c_void = std::ptr::null();
+        let err = unsafe { AXUIElementCopyAttributeValue(elem, key.as_ptr(), &mut out) };
+        if err == K_AX_ERROR_SUCCESS {
+            OwnedCf::from_raw(out)
+        } else {
+            None
+        }
+    }
+
+    pub fn ax_get_string(elem: *const c_void, attr_name: &str) -> Option<String> {
+        let val = ax_copy_attr(elem, attr_name)?;
+        cf_string_to_rust(val.as_ptr())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn ax_get_point(elem: *const c_void, attr_name: &str) -> Option<CGPoint> {
+        let val = ax_copy_attr(elem, attr_name)?;
+        unsafe {
+            if CFGetTypeID(val.as_ptr()) != AXValueGetTypeID() {
+                return None;
+            }
+            let mut pt = CGPoint::default();
+            if AXValueGetValue(
+                val.as_ptr(),
+                K_AX_VALUE_TYPE_CGPOINT,
+                (&mut pt as *mut CGPoint) as *mut c_void,
+            ) {
+                Some(pt)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn ax_get_size(elem: *const c_void, attr_name: &str) -> Option<CGSize> {
+        let val = ax_copy_attr(elem, attr_name)?;
+        unsafe {
+            if CFGetTypeID(val.as_ptr()) != AXValueGetTypeID() {
+                return None;
+            }
+            let mut sz = CGSize::default();
+            if AXValueGetValue(
+                val.as_ptr(),
+                K_AX_VALUE_TYPE_CGSIZE,
+                (&mut sz as *mut CGSize) as *mut c_void,
+            ) {
+                Some(sz)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_keycode_for_name(key: &str) -> Option<u16> {
+    match key.trim().to_lowercase().as_str() {
+        "a" => Some(0x00),
+        "s" => Some(0x01),
+        "d" => Some(0x02),
+        "f" => Some(0x03),
+        "h" => Some(0x04),
+        "g" => Some(0x05),
+        "z" => Some(0x06),
+        "x" => Some(0x07),
+        "c" => Some(0x08),
+        "v" => Some(0x09),
+        "b" => Some(0x0B),
+        "q" => Some(0x0C),
+        "w" => Some(0x0D),
+        "e" => Some(0x0E),
+        "r" => Some(0x0F),
+        "y" => Some(0x10),
+        "t" => Some(0x11),
+        "1" => Some(0x12),
+        "2" => Some(0x13),
+        "3" => Some(0x14),
+        "4" => Some(0x15),
+        "6" => Some(0x16),
+        "5" => Some(0x17),
+        "=" | "equal" => Some(0x18),
+        "9" => Some(0x19),
+        "7" => Some(0x1A),
+        "-" | "minus" => Some(0x1B),
+        "8" => Some(0x1C),
+        "0" => Some(0x1D),
+        "]" => Some(0x1E),
+        "o" => Some(0x1F),
+        "u" => Some(0x20),
+        "[" => Some(0x21),
+        "i" => Some(0x22),
+        "p" => Some(0x23),
+        "return" | "enter" => Some(0x24),
+        "l" => Some(0x25),
+        "j" => Some(0x26),
+        "'" => Some(0x27),
+        "k" => Some(0x28),
+        ";" => Some(0x29),
+        "\\" => Some(0x2A),
+        "," | "comma" => Some(0x2B),
+        "/" | "slash" => Some(0x2C),
+        "n" => Some(0x2D),
+        "m" => Some(0x2E),
+        "." | "period" => Some(0x2F),
+        "tab" => Some(0x30),
+        "space" | " " => Some(0x31),
+        "`" => Some(0x32),
+        "backspace" | "delete" => Some(0x33),
+        "escape" | "esc" => Some(0x35),
+        "f1" => Some(0x7A),
+        "f2" => Some(0x78),
+        "f3" => Some(0x63),
+        "f4" => Some(0x76),
+        "f5" => Some(0x60),
+        "f6" => Some(0x61),
+        "f7" => Some(0x62),
+        "f8" => Some(0x64),
+        "f9" => Some(0x65),
+        "f10" => Some(0x6D),
+        "f11" => Some(0x67),
+        "f12" => Some(0x6F),
+        "left" | "arrowleft" => Some(0x7B),
+        "right" | "arrowright" => Some(0x7C),
+        "down" | "arrowdown" => Some(0x7D),
+        "up" | "arrowup" => Some(0x7E),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_modifier_flags(modifiers: &[String]) -> u64 {
+    use native_cg::*;
+    let mut flags = 0u64;
+    for m in modifiers {
+        match m.trim().to_lowercase().as_str() {
+            "cmd" | "command" | "meta" | "super" => flags |= K_CG_EVENT_FLAG_MASK_COMMAND,
+            "ctrl" | "control" => flags |= K_CG_EVENT_FLAG_MASK_CONTROL,
+            "alt" | "option" | "opt" => flags |= K_CG_EVENT_FLAG_MASK_ALTERNATE,
+            "shift" => flags |= K_CG_EVENT_FLAG_MASK_SHIFT,
+            _ => {}
+        }
+    }
+    flags
+}
+
+#[cfg(target_os = "macos")]
+fn is_useful_ax_role(role: &str) -> bool {
+    matches!(
+        role,
+        "AXButton"
+            | "AXLink"
+            | "AXTextField"
+            | "AXTextArea"
+            | "AXSearchField"
+            | "AXCheckBox"
+            | "AXRadioButton"
+            | "AXPopUpButton"
+            | "AXMenuButton"
+            | "AXMenuItem"
+            | "AXTab"
+            | "AXSlider"
+            | "AXComboBox"
+            | "AXDisclosureTriangle"
+            | "AXStaticText"
+            | "AXCell"
+            | "AXRow"
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -344,6 +627,18 @@ fn parse_sips_dimensions(output: &str) -> (u32, u32) {
 }
 
 #[cfg(target_os = "macos")]
+fn sanitize_app_arg(raw: &str) -> PlatformResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 80 || trimmed.contains([';', '&', '|', '`', '$', '\n'])
+    {
+        return Err(PlatformError::Internal(
+            "invalid application identifier".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(target_os = "macos")]
 pub struct MacOsPlatform {
     last_external: RwLock<Option<ExternalWindowRef>>,
 }
@@ -388,9 +683,41 @@ impl FocusTracker for MacOsPlatform {
         Ok(())
     }
 
-    fn restore_focus(&self, _target: &ExternalWindowRef) -> PlatformResult<()> {
-        // Phase 2 (T2.5): Bind NSRunningApplication::activateWithOptions via objc2
-        Ok(())
+    fn restore_focus(&self, target: &ExternalWindowRef) -> PlatformResult<()> {
+        if is_mingor_process(&target.app_name, &target.app_id, target.pid) {
+            return Ok(());
+        }
+
+        // Prefer bundle identifier (`open -b`), falling back to display name (`open -a`)
+        if !target.app_id.trim().is_empty() {
+            let bundle_id = sanitize_app_arg(&target.app_id)?;
+            if let Ok(status) = Command::new("/usr/bin/open")
+                .args(["-b", &bundle_id])
+                .status()
+            {
+                if status.success() {
+                    thread::sleep(Duration::from_millis(90));
+                    return Ok(());
+                }
+            }
+        }
+
+        if !target.app_name.trim().is_empty() {
+            let name = sanitize_app_arg(&target.app_name)?;
+            let status = Command::new("/usr/bin/open")
+                .args(["-a", &name])
+                .status()
+                .map_err(|e| PlatformError::Internal(e.to_string()))?;
+            if status.success() {
+                thread::sleep(Duration::from_millis(90));
+                return Ok(());
+            }
+        }
+
+        Err(PlatformError::Internal(format!(
+            "failed to focus application: {}",
+            target.app_name
+        )))
     }
 }
 
@@ -477,11 +804,143 @@ impl AccessibilityProvider for MacOsPlatform {
     fn get_window_ui_tree(
         &self,
         target: &ExternalWindowRef,
-        _max_depth: u8,
+        max_depth: u8,
     ) -> PlatformResult<UiTreeSnapshot> {
+        use native_cg::*;
+
+        if !has_accessibility_permission() {
+            return Err(PlatformError::PermissionDenied("accessibility".into()));
+        }
+
+        let pid = if target.pid > 0 {
+            target.pid
+        } else {
+            query_visible_cg_windows(12)
+                .into_iter()
+                .find(|w| w.app_name.eq_ignore_ascii_case(&target.app_name))
+                .and_then(|w| w.pid)
+                .unwrap_or(0)
+        };
+
+        if pid == 0 {
+            return Ok(UiTreeSnapshot {
+                target_app: target.app_name.clone(),
+                nodes: Vec::new(),
+            });
+        }
+
+        let Some(app_elem) = OwnedCf::from_raw(unsafe { AXUIElementCreateApplication(pid as i32) })
+        else {
+            return Ok(UiTreeSnapshot {
+                target_app: target.app_name.clone(),
+                nodes: Vec::new(),
+            });
+        };
+
+        let root_window = ax_copy_attr(app_elem.as_ptr(), "AXFocusedWindow").or_else(|| {
+            let wins = ax_copy_attr(app_elem.as_ptr(), "AXWindows")?;
+            unsafe {
+                if CFGetTypeID(wins.as_ptr()) != CFArrayGetTypeID()
+                    || CFArrayGetCount(wins.as_ptr()) <= 0
+                {
+                    return None;
+                }
+                let first = CFArrayGetValueAtIndex(wins.as_ptr(), 0);
+                OwnedCf::retain_borrowed(first)
+            }
+        });
+
+        let Some(root) = root_window else {
+            return Ok(UiTreeSnapshot {
+                target_app: target.app_name.clone(),
+                nodes: Vec::new(),
+            });
+        };
+
+        let display = main_display_bounds();
+        let disp_w = display.size.width.max(1.0);
+        let disp_h = display.size.height.max(1.0);
+
+        let depth_cap = max_depth.clamp(1, 6);
+        let mut nodes: Vec<UiTreeNode> = Vec::new();
+        let mut queue: VecDeque<(OwnedCf, u8)> = VecDeque::new();
+        queue.push_back((root, 0));
+
+        let mut visited = 0usize;
+        const MAX_VISITED: usize = 420;
+        const MAX_NODES: usize = 80;
+
+        while let Some((elem, depth)) = queue.pop_front() {
+            if visited >= MAX_VISITED || nodes.len() >= MAX_NODES {
+                break;
+            }
+            visited += 1;
+
+            let role = ax_get_string(elem.as_ptr(), "AXRole").unwrap_or_default();
+            if is_useful_ax_role(&role) {
+                let label = ax_get_string(elem.as_ptr(), "AXTitle")
+                    .or_else(|| ax_get_string(elem.as_ptr(), "AXDescription"))
+                    .or_else(|| ax_get_string(elem.as_ptr(), "AXPlaceholderValue"))
+                    .or_else(|| ax_get_string(elem.as_ptr(), "AXValue"))
+                    .unwrap_or_default()
+                    .chars()
+                    .take(80)
+                    .collect::<String>();
+
+                let is_input_role = matches!(
+                    role.as_str(),
+                    "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
+                );
+                if !label.is_empty() || is_input_role {
+                    if let (Some(pos), Some(sz)) = (
+                        ax_get_point(elem.as_ptr(), "AXPosition"),
+                        ax_get_size(elem.as_ptr(), "AXSize"),
+                    ) {
+                        if sz.width >= 4.0 && sz.height >= 4.0 {
+                            let cx = pos.x + sz.width / 2.0;
+                            let cy = pos.y + sz.height / 2.0;
+                            let nx = (cx - display.origin.x) / disp_w;
+                            let ny = (cy - display.origin.y) / disp_h;
+                            if (0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny) {
+                                nodes.push(UiTreeNode {
+                                    id: format!("ax-{}", nodes.len() + 1),
+                                    role: role.clone(),
+                                    label,
+                                    bounds: DisplayNormalizedCoord {
+                                        display_id: "main".into(),
+                                        nx,
+                                        ny,
+                                    },
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            if depth < depth_cap {
+                if let Some(children) = ax_copy_attr(elem.as_ptr(), "AXChildren") {
+                    unsafe {
+                        if CFGetTypeID(children.as_ptr()) == CFArrayGetTypeID() {
+                            let count = CFArrayGetCount(children.as_ptr()).min(48);
+                            let ax_type = AXUIElementGetTypeID();
+                            for idx in 0..count {
+                                let child = CFArrayGetValueAtIndex(children.as_ptr(), idx);
+                                if !child.is_null() && CFGetTypeID(child) == ax_type {
+                                    if let Some(retained) = OwnedCf::retain_borrowed(child) {
+                                        queue.push_back((retained, depth + 1));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(UiTreeSnapshot {
             target_app: target.app_name.clone(),
-            nodes: Vec::new(),
+            nodes,
         })
     }
 }
@@ -491,28 +950,211 @@ impl InputController for MacOsPlatform {
     fn click(
         &self,
         coord: &DisplayNormalizedCoord,
-        _button: MouseButton,
-        _count: u8,
+        button: MouseButton,
+        count: u8,
     ) -> PlatformResult<()> {
+        use native_cg::*;
+
         coord.validate()?;
+        if !has_accessibility_permission() {
+            return Err(PlatformError::PermissionDenied("accessibility".into()));
+        }
+
+        let bounds = main_display_bounds();
+        let (x, y) = coord.to_logical_pixels(
+            bounds.origin.x,
+            bounds.origin.y,
+            bounds.size.width,
+            bounds.size.height,
+        )?;
+        let pt = CGPoint { x, y };
+
+        let (down_type, up_type, cg_btn) = match button {
+            MouseButton::Left => (
+                K_CG_EVENT_LEFT_MOUSE_DOWN,
+                K_CG_EVENT_LEFT_MOUSE_UP,
+                K_CG_MOUSE_BUTTON_LEFT,
+            ),
+            MouseButton::Right => (
+                K_CG_EVENT_RIGHT_MOUSE_DOWN,
+                K_CG_EVENT_RIGHT_MOUSE_UP,
+                K_CG_MOUSE_BUTTON_RIGHT,
+            ),
+            MouseButton::Middle => (
+                K_CG_EVENT_OTHER_MOUSE_DOWN,
+                K_CG_EVENT_OTHER_MOUSE_UP,
+                K_CG_MOUSE_BUTTON_CENTER,
+            ),
+        };
+
+        if let Some(mv) = OwnedCf::from_raw(unsafe {
+            CGEventCreateMouseEvent(std::ptr::null(), K_CG_EVENT_MOUSE_MOVED, pt, cg_btn)
+        }) {
+            unsafe { CGEventPost(K_CG_HID_EVENT_TAP, mv.as_ptr()) };
+        }
+        thread::sleep(Duration::from_millis(18));
+
+        let clicks = count.clamp(1, 3);
+        for click_state in 1..=clicks {
+            let down = OwnedCf::from_raw(unsafe {
+                CGEventCreateMouseEvent(std::ptr::null(), down_type, pt, cg_btn)
+            })
+            .ok_or_else(|| PlatformError::Internal("failed creating CGEvent mouse down".into()))?;
+            let up = OwnedCf::from_raw(unsafe {
+                CGEventCreateMouseEvent(std::ptr::null(), up_type, pt, cg_btn)
+            })
+            .ok_or_else(|| PlatformError::Internal("failed creating CGEvent mouse up".into()))?;
+
+            unsafe {
+                CGEventSetIntegerValueField(
+                    down.as_ptr(),
+                    K_CG_MOUSE_EVENT_CLICK_STATE,
+                    i64::from(click_state),
+                );
+                CGEventSetIntegerValueField(
+                    up.as_ptr(),
+                    K_CG_MOUSE_EVENT_CLICK_STATE,
+                    i64::from(click_state),
+                );
+                CGEventPost(K_CG_HID_EVENT_TAP, down.as_ptr());
+                thread::sleep(Duration::from_millis(16));
+                CGEventPost(K_CG_HID_EVENT_TAP, up.as_ptr());
+            }
+            if click_state < clicks {
+                thread::sleep(Duration::from_millis(32));
+            }
+        }
         Ok(())
     }
 
-    fn type_text(&self, _text: &str) -> PlatformResult<()> {
+    fn type_text(&self, text: &str) -> PlatformResult<()> {
+        use native_cg::*;
+
+        if !has_accessibility_permission() {
+            return Err(PlatformError::PermissionDenied("accessibility".into()));
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+
+        // Inject UTF-16 chunks directly via CGEventKeyboardSetUnicodeString so
+        // Chinese/English/symbols work reliably without mutating user clipboard.
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        for chunk in utf16.chunks(16) {
+            let down =
+                OwnedCf::from_raw(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0, true) })
+                    .ok_or_else(|| {
+                        PlatformError::Internal("failed creating CGEvent key down".into())
+                    })?;
+            let up = OwnedCf::from_raw(unsafe {
+                CGEventCreateKeyboardEvent(std::ptr::null(), 0, false)
+            })
+            .ok_or_else(|| PlatformError::Internal("failed creating CGEvent key up".into()))?;
+
+            unsafe {
+                CGEventKeyboardSetUnicodeString(down.as_ptr(), chunk.len(), chunk.as_ptr());
+                CGEventKeyboardSetUnicodeString(up.as_ptr(), chunk.len(), chunk.as_ptr());
+                CGEventPost(K_CG_HID_EVENT_TAP, down.as_ptr());
+                CGEventPost(K_CG_HID_EVENT_TAP, up.as_ptr());
+            }
+            thread::sleep(Duration::from_millis(12));
+        }
         Ok(())
+    }
+
+    fn press_hotkey(&self, modifiers: &[String], key: &str) -> PlatformResult<()> {
+        use native_cg::*;
+
+        if !has_accessibility_permission() {
+            return Err(PlatformError::PermissionDenied("accessibility".into()));
+        }
+        let keycode = macos_keycode_for_name(key)
+            .ok_or_else(|| PlatformError::Internal(format!("unsupported macOS key: {key}")))?;
+        let flags = macos_modifier_flags(modifiers);
+
+        let down = OwnedCf::from_raw(unsafe {
+            CGEventCreateKeyboardEvent(std::ptr::null(), keycode, true)
+        })
+        .ok_or_else(|| PlatformError::Internal("failed creating hotkey down".into()))?;
+        let up = OwnedCf::from_raw(unsafe {
+            CGEventCreateKeyboardEvent(std::ptr::null(), keycode, false)
+        })
+        .ok_or_else(|| PlatformError::Internal("failed creating hotkey up".into()))?;
+
+        unsafe {
+            if flags != 0 {
+                CGEventSetFlags(down.as_ptr(), flags);
+                CGEventSetFlags(up.as_ptr(), flags);
+            }
+            CGEventPost(K_CG_HID_EVENT_TAP, down.as_ptr());
+            thread::sleep(Duration::from_millis(18));
+            CGEventPost(K_CG_HID_EVENT_TAP, up.as_ptr());
+        }
+        Ok(())
+    }
+
+    fn scroll(
+        &self,
+        coord: Option<&DisplayNormalizedCoord>,
+        delta_x: i32,
+        delta_y: i32,
+    ) -> PlatformResult<()> {
+        use native_cg::*;
+
+        if !has_accessibility_permission() {
+            return Err(PlatformError::PermissionDenied("accessibility".into()));
+        }
+
+        if let Some(c) = coord {
+            c.validate()?;
+            let bounds = main_display_bounds();
+            let (x, y) = c.to_logical_pixels(
+                bounds.origin.x,
+                bounds.origin.y,
+                bounds.size.width,
+                bounds.size.height,
+            )?;
+            if let Some(mv) = OwnedCf::from_raw(unsafe {
+                CGEventCreateMouseEvent(
+                    std::ptr::null(),
+                    K_CG_EVENT_MOUSE_MOVED,
+                    CGPoint { x, y },
+                    K_CG_MOUSE_BUTTON_LEFT,
+                )
+            }) {
+                unsafe { CGEventPost(K_CG_HID_EVENT_TAP, mv.as_ptr()) };
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+
+        let dy = delta_y.clamp(-40, 40);
+        let dx = delta_x.clamp(-40, 40);
+        let scroll_evt = OwnedCf::from_raw(unsafe {
+            CGEventCreateScrollWheelEvent(std::ptr::null(), K_CG_SCROLL_EVENT_UNIT_LINE, 2, dy, dx)
+        })
+        .ok_or_else(|| PlatformError::Internal("failed creating scroll wheel event".into()))?;
+
+        unsafe { CGEventPost(K_CG_HID_EVENT_TAP, scroll_evt.as_ptr()) };
+        Ok(())
+    }
+
+    fn get_cursor_position(&self) -> PlatformResult<(f64, f64)> {
+        use native_cg::*;
+
+        let evt = OwnedCf::from_raw(unsafe { CGEventCreate(std::ptr::null()) })
+            .ok_or_else(|| PlatformError::Internal("failed querying cursor position".into()))?;
+        let pt = unsafe { CGEventGetLocation(evt.as_ptr()) };
+        Ok((pt.x, pt.y))
     }
 }
 
 #[cfg(target_os = "macos")]
 impl ApplicationLauncher for MacOsPlatform {
     fn launch_app(&self, app_name: &str) -> PlatformResult<()> {
-        let trimmed = app_name.trim();
-        if trimmed.is_empty() || trimmed.len() > 64 || trimmed.contains([';', '&', '|', '`', '$']) {
-            return Err(PlatformError::Internal("invalid application name".into()));
-        }
-        let status = Command::new("open")
+        let trimmed = sanitize_app_arg(app_name)?;
+        let status = Command::new("/usr/bin/open")
             .arg("-a")
-            .arg(trimmed)
+            .arg(&trimmed)
             .status()
             .map_err(|e| PlatformError::Internal(e.to_string()))?;
         if status.success() {
@@ -619,10 +1261,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn macos_can_query_permissions_and_visible_windows() {
+    fn macos_can_query_permissions_cursor_and_visible_windows() {
         let platform = MacOsPlatform::new();
         let perms = platform.check_permissions();
         assert!(perms.microphone);
+
+        let (cx, cy) = platform
+            .get_cursor_position()
+            .expect("query real cursor position");
+        assert!(cx.is_finite() && cy.is_finite());
 
         let fg = platform.get_foreground_app().expect("foreground app query");
         assert!(!fg.app_name.is_empty());
@@ -638,5 +1285,13 @@ mod tests {
                 win.pid.unwrap_or(0)
             ));
         }
+    }
+
+    #[test]
+    fn macos_keycode_and_modifier_mapping_covers_common_shortcuts() {
+        assert_eq!(macos_keycode_for_name("c"), Some(0x08));
+        assert_eq!(macos_keycode_for_name("return"), Some(0x24));
+        assert_eq!(macos_keycode_for_name("escape"), Some(0x35));
+        assert!(macos_modifier_flags(&["cmd".into(), "shift".into()]) != 0);
     }
 }

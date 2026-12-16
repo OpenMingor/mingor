@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod config;
+pub mod host_bridge;
 pub mod platform;
 pub mod security;
 pub mod sidecar;
@@ -17,6 +18,7 @@ use audio::{NativeAudioEngine, NativeRecordingResult};
 use config::{
     config_file_path, load_config_from_path, save_config_to_path, MingorConfig, ModelProfile,
 };
+use host_bridge::{spawn_host_bridge, HostBridgeContext, TakeoverGuard};
 use platform::traits::{
     DesktopContextSnapshot, DesktopPlatform, DesktopWindowInfo, ExternalWindowRef,
     PermissionStatus, PlatformError,
@@ -74,11 +76,13 @@ pub struct AppRuntimeState {
     pub audio: Arc<NativeAudioEngine>,
     pub session_token: String,
     pub sidecar: Arc<SidecarManager>,
-    pub config: RwLock<MingorConfig>,
+    pub config: Arc<RwLock<MingorConfig>>,
     pub http: reqwest::Client,
     pub pip_stream_active: Arc<AtomicBool>,
     pub orb_layout: StdMutex<OrbWindowLayoutState>,
     pub chat_history: RwLock<Vec<HistoryItem>>,
+    pub takeover: Arc<TakeoverGuard>,
+    pub host_bridge_url: RwLock<Option<String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -508,6 +512,7 @@ async fn trigger_emergency_stop(
     state: State<'_, AppRuntimeState>,
 ) -> Result<bool, String> {
     state.kill_switch.trigger_emergency_stop();
+    state.takeover.reset();
     state.sidecar.emergency_stop().await;
     let _ = app.emit("mingor://orb-state", "idle");
     let _ = app.emit(
@@ -1214,8 +1219,13 @@ async fn run_autonomous_agent(
         .unwrap_or_default();
     let user_text_snapshot = turn.text.clone();
 
+    state.takeover.reset();
+    state.kill_switch.arm_for_acting();
+
     let desktop_context =
         collect_desktop_context_and_optional_screen(&*state.platform, &cfg, &mut turn);
+
+    let host_bridge_url = state.host_bridge_url.read().ok().and_then(|g| g.clone());
 
     let endpoint = state.sidecar.get_or_spawn().await?;
     let endpoint_base = endpoint.base_url();
@@ -1234,6 +1244,7 @@ async fn run_autonomous_agent(
             "apiKey": api_key,
             "history": prior_history,
             "desktopContext": desktop_context,
+            "hostBridgeUrl": host_bridge_url,
         }))
         .send()
         .await
@@ -1265,6 +1276,7 @@ async fn run_autonomous_agent(
     }
 
     append_chat_history(&state, &user_text_snapshot, &assistant_acc);
+    state.kill_switch.disarm_when_idle();
     let _ = app.emit("mingor://orb-state", "idle");
     Ok(())
 }
@@ -1351,8 +1363,13 @@ async fn submit_user_turn(
     };
     let user_text_snapshot = turn.text.clone();
 
+    state.takeover.reset();
+    state.kill_switch.arm_for_acting();
+
     let desktop_context =
         collect_desktop_context_and_optional_screen(&*state.platform, &cfg, &mut turn);
+
+    let host_bridge_url = state.host_bridge_url.read().ok().and_then(|g| g.clone());
 
     let endpoint = state.sidecar.get_or_spawn().await?;
     let endpoint_base = endpoint.base_url();
@@ -1369,6 +1386,7 @@ async fn submit_user_turn(
             "apiKey": api_key,
             "history": effective_history,
             "desktopContext": desktop_context,
+            "hostBridgeUrl": host_bridge_url,
         }))
         .send()
         .await
@@ -1409,6 +1427,7 @@ async fn submit_user_turn(
     }
 
     append_chat_history(&state, &user_text_snapshot, &assistant_acc);
+    state.kill_switch.disarm_when_idle();
     let _ = app.emit("mingor://orb-state", "idle");
     Ok(())
 }
@@ -1420,17 +1439,32 @@ pub fn run() {
         .map(|p| load_config_from_path(&p))
         .unwrap_or_default();
 
+    let platform = platform::create_desktop_platform();
+    let kill_switch = Arc::new(KillSwitch::new());
+    let shared_config = Arc::new(RwLock::new(initial_cfg));
+    let takeover = Arc::new(TakeoverGuard::new());
+
+    let bridge_ctx = Arc::new(HostBridgeContext {
+        platform: platform.clone(),
+        kill_switch: kill_switch.clone(),
+        config: shared_config.clone(),
+        session_token: session_token.clone(),
+        takeover: takeover.clone(),
+    });
+
     let runtime = AppRuntimeState {
-        platform: platform::create_desktop_platform(),
-        kill_switch: Arc::new(KillSwitch::new()),
+        platform,
+        kill_switch,
         audio: Arc::new(NativeAudioEngine::new()),
         sidecar: Arc::new(SidecarManager::new(session_token.clone())),
         session_token,
-        config: RwLock::new(initial_cfg),
+        config: shared_config,
         http: reqwest::Client::new(),
         pip_stream_active: Arc::new(AtomicBool::new(false)),
         orb_layout: StdMutex::new(OrbWindowLayoutState::default()),
         chat_history: RwLock::new(Vec::new()),
+        takeover,
+        host_bridge_url: RwLock::new(None),
     };
 
     let cmd_bar_shortcut: Option<Shortcut> = "CommandOrControl+Shift+Space".parse().ok();
@@ -1490,6 +1524,18 @@ pub fn run() {
             if let Some(vsc) = voice_shortcut {
                 let _ = app.global_shortcut().register(vsc);
             }
+
+            // Spawn loopback-only authenticated Rust Host Desktop Bridge
+            let bridge_app_handle = app.handle().clone();
+            let bridge_ctx_clone = bridge_ctx.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(url) = spawn_host_bridge(bridge_ctx_clone).await {
+                    let state = bridge_app_handle.state::<AppRuntimeState>();
+                    if let Ok(mut g) = state.host_bridge_url.write() {
+                        *g = Some(url);
+                    };
+                }
+            });
 
             // Background privacy blacklist & FocusTracker monitor (1.5s interval)
             let app_handle = app.handle().clone();

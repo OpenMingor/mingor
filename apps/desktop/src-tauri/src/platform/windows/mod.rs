@@ -1,9 +1,15 @@
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
 #[cfg(target_os = "windows")]
+use std::mem::size_of;
+#[cfg(target_os = "windows")]
 use std::process::Command;
 #[cfg(target_os = "windows")]
 use std::sync::RwLock;
+#[cfg(target_os = "windows")]
+use std::thread;
+#[cfg(target_os = "windows")]
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 use super::traits::{
@@ -22,14 +28,79 @@ mod native_win32 {
     pub type Lparam = isize;
     pub type EnumWindowsProc = unsafe extern "system" fn(Hwnd, Lparam) -> Bool;
 
+    pub const SM_CXSCREEN: i32 = 0;
+    pub const SM_CYSCREEN: i32 = 1;
+
+    pub const INPUT_MOUSE: u32 = 0;
+    pub const INPUT_KEYBOARD: u32 = 1;
+
+    pub const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    pub const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    pub const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+    pub const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+    pub const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
+    pub const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
+    pub const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+    pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
+
+    pub const KEYEVENTF_KEYUP: u32 = 0x0002;
+    pub const KEYEVENTF_UNICODE: u32 = 0x0004;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct Point {
+        pub x: i32,
+        pub y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct MouseInput {
+        pub dx: i32,
+        pub dy: i32,
+        pub mouse_data: u32,
+        pub dw_flags: u32,
+        pub time: u32,
+        pub dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct KeybdInput {
+        pub w_vk: u16,
+        pub w_scan: u16,
+        pub dw_flags: u32,
+        pub time: u32,
+        pub dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub union InputUnion {
+        pub mi: MouseInput,
+        pub ki: KeybdInput,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Input {
+        pub r#type: u32,
+        pub u: InputUnion,
+    }
+
     #[link(name = "user32")]
     extern "system" {
         pub fn GetForegroundWindow() -> Hwnd;
+        pub fn SetForegroundWindow(hwnd: Hwnd) -> Bool;
         pub fn GetWindowTextW(hwnd: Hwnd, lp_string: *mut u16, n_max_count: i32) -> i32;
         pub fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
         pub fn GetWindowThreadProcessId(hwnd: Hwnd, lpdw_process_id: *mut u32) -> u32;
         pub fn IsWindowVisible(hwnd: Hwnd) -> Bool;
         pub fn EnumWindows(lp_enum_func: EnumWindowsProc, l_param: Lparam) -> Bool;
+        pub fn GetSystemMetrics(n_index: i32) -> i32;
+        pub fn SetCursorPos(x: i32, y: i32) -> Bool;
+        pub fn GetCursorPos(lp_point: *mut Point) -> Bool;
+        pub fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
     }
 
     pub fn window_title(hwnd: Hwnd) -> String {
@@ -58,6 +129,56 @@ mod native_win32 {
             }
         }
         pid
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn win32_vk_for_name(key: &str) -> Option<u16> {
+    let lower = key.trim().to_lowercase();
+    if lower.len() == 1 {
+        let b = lower.as_bytes()[0];
+        if b.is_ascii_lowercase() {
+            return Some(u16::from(b.to_ascii_uppercase()));
+        }
+        if b.is_ascii_digit() {
+            return Some(u16::from(b));
+        }
+    }
+    match lower.as_str() {
+        "return" | "enter" => Some(0x0D),
+        "tab" => Some(0x09),
+        "space" | " " => Some(0x20),
+        "backspace" => Some(0x08),
+        "delete" => Some(0x2E),
+        "escape" | "esc" => Some(0x1B),
+        "left" | "arrowleft" => Some(0x25),
+        "up" | "arrowup" => Some(0x26),
+        "right" | "arrowright" => Some(0x27),
+        "down" | "arrowdown" => Some(0x28),
+        "f1" => Some(0x70),
+        "f2" => Some(0x71),
+        "f3" => Some(0x72),
+        "f4" => Some(0x73),
+        "f5" => Some(0x74),
+        "f6" => Some(0x75),
+        "f7" => Some(0x76),
+        "f8" => Some(0x77),
+        "f9" => Some(0x78),
+        "f10" => Some(0x79),
+        "f11" => Some(0x7A),
+        "f12" => Some(0x7B),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn win32_modifier_vk(modifier: &str) -> Option<u16> {
+    match modifier.trim().to_lowercase().as_str() {
+        "ctrl" | "control" => Some(0x11),
+        "alt" | "option" | "opt" => Some(0x12),
+        "shift" => Some(0x10),
+        "cmd" | "command" | "meta" | "win" | "super" => Some(0x5B),
+        _ => None,
     }
 }
 
@@ -94,6 +215,37 @@ unsafe extern "system" fn enum_windows_cb(
         window_title: title,
         pid: if pid > 0 { Some(pid) } else { None },
     });
+    1
+}
+
+#[cfg(target_os = "windows")]
+struct FocusSearchState {
+    target_pid: u32,
+    target_name_lower: String,
+    found: native_win32::Hwnd,
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn find_focus_hwnd_cb(
+    hwnd: native_win32::Hwnd,
+    lparam: native_win32::Lparam,
+) -> native_win32::Bool {
+    let st = &mut *(lparam as *mut FocusSearchState);
+    if native_win32::IsWindowVisible(hwnd) == 0 {
+        return 1;
+    }
+    let pid = native_win32::window_pid(hwnd);
+    if st.target_pid > 0 && pid == st.target_pid {
+        st.found = hwnd;
+        return 0;
+    }
+    if !st.target_name_lower.is_empty() {
+        let title = native_win32::window_title(hwnd).to_lowercase();
+        if title.contains(&st.target_name_lower) {
+            st.found = hwnd;
+            return 0;
+        }
+    }
     1
 }
 
@@ -142,7 +294,22 @@ impl FocusTracker for WindowsPlatform {
         Ok(())
     }
 
-    fn restore_focus(&self, _target: &ExternalWindowRef) -> PlatformResult<()> {
+    fn restore_focus(&self, target: &ExternalWindowRef) -> PlatformResult<()> {
+        let mut state = FocusSearchState {
+            target_pid: target.pid,
+            target_name_lower: target.app_name.trim().to_lowercase(),
+            found: std::ptr::null_mut(),
+        };
+        unsafe {
+            native_win32::EnumWindows(
+                find_focus_hwnd_cb,
+                (&mut state as *mut FocusSearchState) as native_win32::Lparam,
+            );
+            if !state.found.is_null() {
+                native_win32::SetForegroundWindow(state.found);
+                thread::sleep(Duration::from_millis(60));
+            }
+        }
         Ok(())
     }
 }
@@ -207,15 +374,249 @@ impl InputController for WindowsPlatform {
     fn click(
         &self,
         coord: &DisplayNormalizedCoord,
-        _button: MouseButton,
-        _count: u8,
+        button: MouseButton,
+        count: u8,
     ) -> PlatformResult<()> {
+        use native_win32::*;
         coord.validate()?;
+        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as f64;
+        let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as f64;
+        let (x, y) = coord.to_logical_pixels(0.0, 0.0, screen_w, screen_h)?;
+
+        unsafe {
+            SetCursorPos(x.round() as i32, y.round() as i32);
+        }
+        thread::sleep(Duration::from_millis(16));
+
+        let (down_flag, up_flag) = match button {
+            MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        };
+
+        for _ in 0..count.clamp(1, 3) {
+            let inputs = [
+                Input {
+                    r#type: INPUT_MOUSE,
+                    u: InputUnion {
+                        mi: MouseInput {
+                            dx: 0,
+                            dy: 0,
+                            mouse_data: 0,
+                            dw_flags: down_flag,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                    },
+                },
+                Input {
+                    r#type: INPUT_MOUSE,
+                    u: InputUnion {
+                        mi: MouseInput {
+                            dx: 0,
+                            dy: 0,
+                            mouse_data: 0,
+                            dw_flags: up_flag,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                    },
+                },
+            ];
+            unsafe {
+                SendInput(
+                    inputs.len() as u32,
+                    inputs.as_ptr(),
+                    size_of::<Input>() as i32,
+                );
+            }
+            thread::sleep(Duration::from_millis(24));
+        }
         Ok(())
     }
 
-    fn type_text(&self, _text: &str) -> PlatformResult<()> {
+    fn type_text(&self, text: &str) -> PlatformResult<()> {
+        use native_win32::*;
+        let mut inputs: Vec<Input> = Vec::new();
+        for unit in text.encode_utf16() {
+            inputs.push(Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: 0,
+                        w_scan: unit,
+                        dw_flags: KEYEVENTF_UNICODE,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            });
+            inputs.push(Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: 0,
+                        w_scan: unit,
+                        dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            });
+        }
+        if !inputs.is_empty() {
+            unsafe {
+                SendInput(
+                    inputs.len() as u32,
+                    inputs.as_ptr(),
+                    size_of::<Input>() as i32,
+                );
+            }
+        }
         Ok(())
+    }
+
+    fn press_hotkey(&self, modifiers: &[String], key: &str) -> PlatformResult<()> {
+        use native_win32::*;
+        let vk = win32_vk_for_name(key)
+            .ok_or_else(|| PlatformError::Internal(format!("unsupported Windows key: {key}")))?;
+        let mod_vks: Vec<u16> = modifiers
+            .iter()
+            .filter_map(|m| win32_modifier_vk(m))
+            .collect();
+
+        let mut inputs: Vec<Input> = Vec::new();
+        for &m in &mod_vks {
+            inputs.push(Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: m,
+                        w_scan: 0,
+                        dw_flags: 0,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            });
+        }
+        inputs.push(Input {
+            r#type: INPUT_KEYBOARD,
+            u: InputUnion {
+                ki: KeybdInput {
+                    w_vk: vk,
+                    w_scan: 0,
+                    dw_flags: 0,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        });
+        inputs.push(Input {
+            r#type: INPUT_KEYBOARD,
+            u: InputUnion {
+                ki: KeybdInput {
+                    w_vk: vk,
+                    w_scan: 0,
+                    dw_flags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        });
+        for &m in mod_vks.iter().rev() {
+            inputs.push(Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: m,
+                        w_scan: 0,
+                        dw_flags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            });
+        }
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                size_of::<Input>() as i32,
+            );
+        }
+        Ok(())
+    }
+
+    fn scroll(
+        &self,
+        coord: Option<&DisplayNormalizedCoord>,
+        delta_x: i32,
+        delta_y: i32,
+    ) -> PlatformResult<()> {
+        use native_win32::*;
+        if let Some(c) = coord {
+            c.validate()?;
+            let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as f64;
+            let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as f64;
+            let (x, y) = c.to_logical_pixels(0.0, 0.0, screen_w, screen_h)?;
+            unsafe {
+                SetCursorPos(x.round() as i32, y.round() as i32);
+            }
+        }
+        let mut inputs: Vec<Input> = Vec::new();
+        if delta_y != 0 {
+            inputs.push(Input {
+                r#type: INPUT_MOUSE,
+                u: InputUnion {
+                    mi: MouseInput {
+                        dx: 0,
+                        dy: 0,
+                        mouse_data: (delta_y.clamp(-20, 20) * 120) as u32,
+                        dw_flags: MOUSEEVENTF_WHEEL,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            });
+        }
+        if delta_x != 0 {
+            inputs.push(Input {
+                r#type: INPUT_MOUSE,
+                u: InputUnion {
+                    mi: MouseInput {
+                        dx: 0,
+                        dy: 0,
+                        mouse_data: (delta_x.clamp(-20, 20) * 120) as u32,
+                        dw_flags: MOUSEEVENTF_HWHEEL,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            });
+        }
+        if !inputs.is_empty() {
+            unsafe {
+                SendInput(
+                    inputs.len() as u32,
+                    inputs.as_ptr(),
+                    size_of::<Input>() as i32,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn get_cursor_position(&self) -> PlatformResult<(f64, f64)> {
+        let mut pt = native_win32::Point::default();
+        let ok = unsafe { native_win32::GetCursorPos(&mut pt as *mut native_win32::Point) };
+        if ok != 0 {
+            Ok((f64::from(pt.x), f64::from(pt.y)))
+        } else {
+            Err(PlatformError::Internal(
+                "failed querying Windows cursor position".into(),
+            ))
+        }
     }
 }
 
