@@ -17,7 +17,9 @@ export type LlmProviderId = z.infer<typeof LlmProviderIdSchema>;
 
 export const LlmProtocolSchema = z.enum([
   "openai_compatible",
+  "openai_responses",
   "anthropic",
+  "google_interactions",
   "gemini",
 ]);
 export type LlmProtocol = z.infer<typeof LlmProtocolSchema>;

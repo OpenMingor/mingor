@@ -600,4 +600,68 @@ describe("@mingor/agent-core", () => {
     expect(body.ok).toBe(true);
     expect(body.models).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
   });
+
+  it("streams completions via OpenAI Responses (/responses) and Google Interactions (/interactions)", async () => {
+    const mock = await startMockServer((req, res) => {
+      if (req.method === "POST" && req.url === "/v1/responses") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(
+          `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: "Hello " })}\n\n`,
+        );
+        res.write(
+          `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: "Responses" })}\n\n`,
+        );
+        res.write(
+          `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: { usage: { input_tokens: 12, output_tokens: 4, input_tokens_details: { cached_tokens: 2 } } } })}\n\n`,
+        );
+        res.end();
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1beta/interactions") {
+        expect(req.headers["x-goog-api-key"]).toBe("sk-google-int");
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(
+          `event: step.delta\ndata: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text: "Hello " } })}\n\n`,
+        );
+        res.write(
+          `event: step.delta\ndata: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text: "Interactions" } })}\n\n`,
+        );
+        res.write(
+          `event: interaction.completed\ndata: ${JSON.stringify({ event_type: "interaction.completed", usage: { total_input_tokens: 15, total_output_tokens: 5, total_cached_tokens: 3 } })}\n\n`,
+        );
+        res.end();
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const client = new UnifiedLlmClient();
+    const r1 = await client.completeText({
+      profile: {
+        providerId: "custom_openai",
+        model: "gpt-5.2",
+        baseUrl: `${mock.url}/v1`,
+        protocol: "openai_responses",
+      },
+      apiKey: "sk-resp",
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(r1.text).toBe("Hello Responses");
+    expect(r1.inputTokens).toBe(12);
+    expect(r1.cachedInputTokens).toBe(2);
+
+    const r2 = await client.completeText({
+      profile: {
+        providerId: "custom_openai",
+        model: "gemini-3.8-flash",
+        baseUrl: mock.url,
+        protocol: "google_interactions",
+      },
+      apiKey: "sk-google-int",
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(r2.text).toBe("Hello Interactions");
+    expect(r2.inputTokens).toBe(15);
+    expect(r2.cachedInputTokens).toBe(3);
+  });
 });

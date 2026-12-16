@@ -227,11 +227,135 @@ async function* streamOpenAiCompatible(
   yield { type: "done" };
 }
 
+async function* streamOpenAiResponses(
+  req: LlmCompletionRequest,
+  baseUrl: string,
+): AsyncGenerator<LlmStreamChunk> {
+  const endpoint = `${trimTrailingSlash(baseUrl)}/responses`;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (req.apiKey && req.apiKey.trim().length > 0) {
+    headers["Authorization"] = `Bearer ${req.apiKey.trim()}`;
+  }
+
+  const instructions = req.messages
+    .filter((m) => m.role === "system")
+    .map((m) => m.content)
+    .join("\n\n");
+
+  const input = req.messages
+    .filter((m) => m.role !== "system")
+    .map((msg) => {
+      if (!msg.attachments || msg.attachments.length === 0) {
+        return {
+          role: msg.role,
+          content: [
+            {
+              type: msg.role === "assistant" ? "output_text" : "input_text",
+              text: msg.content,
+            },
+          ],
+        };
+      }
+      const parts: unknown[] = [{ type: "input_text", text: msg.content }];
+      for (const img of msg.attachments) {
+        parts.push({
+          type: "input_image",
+          image_url: `data:${img.mimeType};base64,${img.base64Data}`,
+        });
+      }
+      return { role: msg.role, content: parts };
+    });
+
+  const body: Record<string, unknown> = {
+    model: req.profile.model,
+    input,
+    stream: true,
+  };
+  if (instructions.length > 0) {
+    body["instructions"] = instructions;
+  }
+  if (typeof req.temperature === "number") {
+    body["temperature"] = req.temperature;
+  }
+  if (req.maxTokens) {
+    body["max_output_tokens"] = req.maxTokens;
+  }
+
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: req.signal,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    throw new Error(
+      `Responses API request failed (${res.status}): ${errText.slice(0, 300)}`,
+    );
+  }
+  if (!res.body) {
+    throw new Error("Empty response stream from Responses API");
+  }
+
+  for await (const payload of parseSseStream(res.body)) {
+    if (payload === "[DONE]") {
+      yield { type: "done" };
+      return;
+    }
+    let evt: Record<string, unknown>;
+    try {
+      evt = JSON.parse(payload) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    const evtType = evt["type"];
+    if (evtType === "response.output_text.delta") {
+      const delta = evt["delta"];
+      if (typeof delta === "string" && delta.length > 0) {
+        yield { type: "delta", text: delta };
+      }
+    } else if (evtType === "response.completed") {
+      const resp = evt["response"] as
+        | {
+            usage?: {
+              input_tokens?: number;
+              output_tokens?: number;
+              input_tokens_details?: { cached_tokens?: number };
+            };
+          }
+        | undefined;
+      if (resp?.usage && typeof resp.usage.input_tokens === "number") {
+        yield {
+          type: "usage",
+          inputTokens: resp.usage.input_tokens,
+          outputTokens: resp.usage.output_tokens ?? 0,
+          cachedInputTokens: resp.usage.input_tokens_details?.cached_tokens ?? 0,
+        };
+      }
+      yield { type: "done" };
+      return;
+    } else if (evtType === "response.failed" || evtType === "error") {
+      const errObj = (evt["error"] ??
+        (evt["response"] as { error?: { message?: string } } | undefined)
+          ?.error) as { message?: string } | undefined;
+      throw new Error(errObj?.message || "Responses API stream error");
+    }
+  }
+  yield { type: "done" };
+}
+
 async function* streamAnthropic(
   req: LlmCompletionRequest,
   baseUrl: string,
 ): AsyncGenerator<LlmStreamChunk> {
-  const endpoint = `${trimTrailingSlash(baseUrl)}/v1/messages`;
+  const cleanBase = trimTrailingSlash(baseUrl);
+  const endpoint = cleanBase.endsWith("/v1")
+    ? `${cleanBase}/messages`
+    : `${cleanBase}/v1/messages`;
   const systemText = req.messages
     .filter((m) => m.role === "system")
     .map((m) => m.content)
@@ -448,6 +572,132 @@ async function* streamGemini(
   yield { type: "done" };
 }
 
+async function* streamGoogleInteractions(
+  req: LlmCompletionRequest,
+  baseUrl: string,
+): AsyncGenerator<LlmStreamChunk> {
+  const cleanBase = trimTrailingSlash(baseUrl);
+  const endpoint = /\/v1(beta)?$/.test(cleanBase)
+    ? `${cleanBase}/interactions`
+    : `${cleanBase}/v1beta/interactions`;
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+  };
+  if (req.apiKey && req.apiKey.trim().length > 0) {
+    headers["x-goog-api-key"] = req.apiKey.trim();
+  }
+
+  const systemText = req.messages
+    .filter((m) => m.role === "system")
+    .map((m) => m.content)
+    .join("\n\n");
+
+  const input = req.messages
+    .filter((m) => m.role !== "system")
+    .map((m) => {
+      const content: unknown[] = [{ type: "text", text: m.content }];
+      for (const img of m.attachments ?? []) {
+        content.push({
+          type: "image",
+          data: img.base64Data,
+          mime_type: img.mimeType,
+        });
+      }
+      return {
+        type: m.role === "assistant" ? "model_output" : "user_input",
+        content,
+      };
+    });
+
+  const body: Record<string, unknown> = {
+    model: req.profile.model,
+    stream: true,
+    input,
+  };
+  if (systemText.length > 0) {
+    body["system_instruction"] = systemText;
+  }
+  if (typeof req.temperature === "number" || req.maxTokens) {
+    body["generation_config"] = {
+      ...(typeof req.temperature === "number"
+        ? { temperature: req.temperature }
+        : {}),
+      ...(req.maxTokens ? { max_output_tokens: req.maxTokens } : {}),
+    };
+  }
+
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: req.signal,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    throw new Error(
+      `Google Interactions request failed (${res.status}): ${errText.slice(0, 300)}`,
+    );
+  }
+  if (!res.body) {
+    throw new Error("Empty response stream from Google Interactions API");
+  }
+
+  for await (const raw of parseSseStream(res.body)) {
+    if (raw === "[DONE]") {
+      yield { type: "done" };
+      return;
+    }
+    let evt: Record<string, unknown>;
+    try {
+      evt = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    const evtType = evt["event_type"] ?? evt["type"];
+    if (evtType === "step.delta" || evtType === "content.delta") {
+      const delta = evt["delta"] as { type?: string; text?: string } | undefined;
+      if (delta?.type === "text" && typeof delta.text === "string" && delta.text.length > 0) {
+        yield { type: "delta", text: delta.text };
+      }
+    } else if (evtType === "interaction.completed") {
+      const usage = (evt["usage"] ??
+        (evt["interaction"] as
+          | {
+              usage?: {
+                total_input_tokens?: number;
+                total_output_tokens?: number;
+                total_cached_tokens?: number;
+              };
+            }
+          | undefined)?.usage) as
+        | {
+            total_input_tokens?: number;
+            total_output_tokens?: number;
+            total_cached_tokens?: number;
+          }
+        | undefined;
+      if (usage && typeof usage.total_input_tokens === "number") {
+        yield {
+          type: "usage",
+          inputTokens: usage.total_input_tokens,
+          outputTokens: usage.total_output_tokens ?? 0,
+          cachedInputTokens: usage.total_cached_tokens ?? 0,
+        };
+      }
+      yield { type: "done" };
+      return;
+    } else if (evtType === "error") {
+      const errObj = evt["error"] as { message?: string } | undefined;
+      throw new Error(errObj?.message || "Google Interactions stream error");
+    }
+  }
+  yield { type: "done" };
+}
+
 export class UnifiedLlmClient {
   async *streamCompletion(
     req: LlmCompletionRequest,
@@ -464,8 +714,14 @@ export class UnifiedLlmClient {
       case "openai_compatible":
         yield* streamOpenAiCompatible(req, baseUrl);
         return;
+      case "openai_responses":
+        yield* streamOpenAiResponses(req, baseUrl);
+        return;
       case "anthropic":
         yield* streamAnthropic(req, baseUrl);
+        return;
+      case "google_interactions":
+        yield* streamGoogleInteractions(req, baseUrl);
         return;
       case "gemini":
         yield* streamGemini(req, baseUrl);
@@ -517,11 +773,16 @@ export class UnifiedLlmClient {
         urlsToTry.push(
           baseUrl.endsWith("/v1") ? `${baseUrl}/models` : `${baseUrl}/v1/models`,
         );
-      } else if (protocol === "gemini") {
+      } else if (protocol === "gemini" || protocol === "google_interactions") {
+        if (trimmedKey) headers["x-goog-api-key"] = trimmedKey;
         const suffix = trimmedKey
           ? `?key=${encodeURIComponent(trimmedKey)}`
           : "";
-        urlsToTry.push(`${baseUrl}/v1beta/models${suffix}`);
+        urlsToTry.push(
+          /\/v1(beta)?$/.test(baseUrl)
+            ? `${baseUrl}/models${suffix}`
+            : `${baseUrl}/v1beta/models${suffix}`,
+        );
       } else {
         if (trimmedKey) headers["Authorization"] = `Bearer ${trimmedKey}`;
         urlsToTry.push(`${baseUrl}/models`);

@@ -64,6 +64,14 @@ type SettingsTab =
   | "mcp_skills"
   | "security";
 
+const CUSTOM_PROTOCOL_OPTIONS: Array<[LlmProtocol, string]> = [
+  ["anthropic", "Anthropic Messages (/v1/messages)"],
+  ["openai_compatible", "Chat Completions (/chat/completions)"],
+  ["openai_responses", "Responses (/responses)"],
+  ["google_interactions", "Google Interactions (/interactions)"],
+  ["gemini", "Gemini GenerateContent (/v1beta/models)"],
+];
+
 const PRIMARY_COMPANION_FORMS = [
   "mist-wisp",
   "obsidian-sprite",
@@ -544,38 +552,39 @@ export function SettingsWindow(): React.ReactElement {
               {activePreset.id === "custom_openai" && (
                 <div className="control-row" style={{ paddingTop: 0 }}>
                   <span className="control-title">{msg.models.protocol}</span>
-                  <div className="segmented-control">
-                    {(
-                      [
-                        ["openai_compatible", msg.models.protoOpenAi],
-                        ["anthropic", "Anthropic"],
-                        ["gemini", "Gemini"],
-                      ] as Array<[LlmProtocol, string]>
-                    ).map(([proto, label]) => (
-                      <button
-                        key={proto}
-                        type="button"
-                        className={`seg-btn ${(config.modelRouting.defaultProfile.protocol ?? "openai_compatible") === proto ? "active" : ""}`}
-                        onClick={() =>
-                          void persistConfig(
-                            {
-                              ...config,
-                              modelRouting: {
-                                ...config.modelRouting,
-                                defaultProfile: {
-                                  ...config.modelRouting.defaultProfile,
-                                  protocol: proto,
-                                },
-                              },
+                  <select
+                    className="obs-select"
+                    value={
+                      config.modelRouting.defaultProfile.protocol ??
+                      "openai_compatible"
+                    }
+                    onChange={(e) => {
+                      const proto = e.target.value as LlmProtocol;
+                      const label =
+                        CUSTOM_PROTOCOL_OPTIONS.find(([id]) => id === proto)?.[1] ??
+                        proto;
+                      setModelListResult(null);
+                      void persistConfig(
+                        {
+                          ...config,
+                          modelRouting: {
+                            ...config.modelRouting,
+                            defaultProfile: {
+                              ...config.modelRouting.defaultProfile,
+                              protocol: proto,
                             },
-                            label,
-                          )
-                        }
-                      >
+                          },
+                        },
+                        label,
+                      );
+                    }}
+                  >
+                    {CUSTOM_PROTOCOL_OPTIONS.map(([proto, label]) => (
+                      <option key={proto} value={proto}>
                         {label}
-                      </button>
+                      </option>
                     ))}
-                  </div>
+                  </select>
                 </div>
               )}
 

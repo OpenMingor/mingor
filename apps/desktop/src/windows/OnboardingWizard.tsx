@@ -24,6 +24,14 @@ interface Props {
   onSkip: () => void;
 }
 
+const CUSTOM_PROTOCOL_OPTIONS: Array<[LlmProtocol, string]> = [
+  ["anthropic", "Anthropic Messages (/v1/messages)"],
+  ["openai_compatible", "Chat Completions (/chat/completions)"],
+  ["openai_responses", "Responses (/responses)"],
+  ["google_interactions", "Google Interactions (/interactions)"],
+  ["gemini", "Gemini GenerateContent (/v1beta/models)"],
+];
+
 const FEATURED_PROVIDERS: LlmProviderId[] = [
   "deepseek",
   "qwen",
@@ -266,35 +274,33 @@ export function OnboardingWizard({
             <>
               <div className="control-row" style={{ padding: "4px 0" }}>
                 <span className="control-title">{msg.models.protocol}</span>
-                <div className="segmented-control">
-                  {(
-                    [
-                      ["openai_compatible", msg.models.protoOpenAi],
-                      ["anthropic", "Anthropic"],
-                      ["gemini", "Gemini"],
-                    ] as Array<[LlmProtocol, string]>
-                  ).map(([proto, label]) => (
-                    <button
-                      key={proto}
-                      type="button"
-                      className={`seg-btn ${(draft.modelRouting.defaultProfile.protocol ?? "openai_compatible") === proto ? "active" : ""}`}
-                      onClick={() =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          modelRouting: {
-                            ...prev.modelRouting,
-                            defaultProfile: {
-                              ...prev.modelRouting.defaultProfile,
-                              protocol: proto,
-                            },
-                          },
-                        }))
-                      }
-                    >
+                <select
+                  className="obs-select"
+                  value={
+                    draft.modelRouting.defaultProfile.protocol ??
+                    "openai_compatible"
+                  }
+                  onChange={(e) => {
+                    const proto = e.target.value as LlmProtocol;
+                    setFetchedModels(null);
+                    setDraft((prev) => ({
+                      ...prev,
+                      modelRouting: {
+                        ...prev.modelRouting,
+                        defaultProfile: {
+                          ...prev.modelRouting.defaultProfile,
+                          protocol: proto,
+                        },
+                      },
+                    }));
+                  }}
+                >
+                  {CUSTOM_PROTOCOL_OPTIONS.map(([proto, label]) => (
+                    <option key={proto} value={proto}>
                       {label}
-                    </button>
+                    </option>
                   ))}
-                </div>
+                </select>
               </div>
               <div className="two-col-grid">
                 <input
