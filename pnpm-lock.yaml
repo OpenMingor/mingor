@@ -73,6 +73,9 @@ importers:
       '@types/node':
         specifier: ^22.15.3
         version: 22.20.8
+      esbuild:
+        specifier: ^0.25.12
+        version: 0.25.12
 
   packages/drivers:
     dependencies:

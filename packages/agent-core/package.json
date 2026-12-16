@@ -7,10 +7,10 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "dev": "node --experimental-strip-types src/sidecar/main.ts",
+    "dev": "pnpm run build && node dist/sidecar.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc --noEmit"
+    "build": "tsc --noEmit && esbuild src/sidecar/main.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/sidecar.mjs"
   },
   "dependencies": {
     "@mingor/drivers": "workspace:*",
@@ -20,6 +20,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
-    "@types/node": "^22.15.3"
+    "@types/node": "^22.15.3",
+    "esbuild": "^0.25.12"
   }
 }

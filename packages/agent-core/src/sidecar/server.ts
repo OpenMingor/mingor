@@ -20,6 +20,7 @@ import {
   PipUserInputSchema,
   UserTurnInputSchema,
   VoiceEngineConfigSchema,
+  getProviderPreset,
   type ChatStreamEvent,
 } from "@mingor/shared";
 import { UnifiedLlmClient } from "../llm/client.js";
@@ -28,10 +29,15 @@ import { SkillCacheEngine } from "../skills/skillCache.js";
 import { VoiceApiClient } from "../voice/client.js";
 import { SteerableTaskQueue, verifySidecarToken } from "../steeringAndAuth.js";
 
+const OptionalApiKeySchema = z
+  .string()
+  .nullish()
+  .transform((v) => (typeof v === "string" && v.trim().length > 0 ? v : undefined));
+
 const ChatRequestBodySchema = z.object({
   turn: UserTurnInputSchema,
   config: MingorConfigSchema,
-  apiKey: z.string().optional(),
+  apiKey: OptionalApiKeySchema,
   history: z
     .array(
       z.object({
@@ -44,20 +50,20 @@ const ChatRequestBodySchema = z.object({
 
 const TestConnectionBodySchema = z.object({
   profile: ModelProfileSchema,
-  apiKey: z.string().optional(),
+  apiKey: OptionalApiKeySchema,
 });
 
 const VoiceTranscribeBodySchema = z.object({
   audioBase64: z.string().min(1),
   mimeType: z.string().min(1),
   voiceConfig: VoiceEngineConfigSchema,
-  apiKey: z.string().optional(),
+  apiKey: OptionalApiKeySchema,
 });
 
 const VoiceSynthesizeBodySchema = z.object({
   text: z.string().min(1).max(2000),
   voiceConfig: VoiceEngineConfigSchema,
-  apiKey: z.string().optional(),
+  apiKey: OptionalApiKeySchema,
 });
 
 const ResolveApprovalBodySchema = z.object({
@@ -494,10 +500,13 @@ export async function startAuthenticatedSidecar(options: {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify(result));
       } catch (err) {
-        res.writeHead(400, { "Content-Type": "application/json" });
+        res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
             ok: false,
+            latencyMs: 0,
+            providerId: "custom_openai",
+            model: "",
             message: err instanceof Error ? err.message : String(err),
           }),
         );
@@ -717,7 +726,10 @@ export async function startAuthenticatedSidecar(options: {
         modelUsed: profile.model,
       });
 
-      if (profile.providerId !== "ollama" && (!apiKey || apiKey.trim().length === 0)) {
+      if (
+        getProviderPreset(profile.providerId).requiresApiKey &&
+        (!apiKey || apiKey.trim().length === 0)
+      ) {
         writeSseEvent(res, {
           type: "delta",
           turnId: turn.turnId,
