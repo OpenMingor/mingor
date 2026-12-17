@@ -2035,4 +2035,78 @@ describe("@mingor/agent-core", () => {
     });
     expect(tools.some((t) => t.name === "desktop_open_url")).toBe(true);
   });
+
+  it("fast-finishes right after hud_present without extra LLM round-trip and enforces editorial readability for long news summaries", async () => {
+    const token = "9".repeat(64);
+    let llmCalls = 0;
+
+    const mockLlm = await startMockServer((_req, res) => {
+      llmCalls += 1;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const newsSummary =
+        "### 今日百度热门新闻速览\n- 1. 人工智能桌面助手迎来全面升级\n- 2. 春季科技大会发布多款新品\n- 3. 全球气候峰会达成阶段性共识";
+      const toolChunk = {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_hud_fast_1",
+                  type: "function",
+                  function: {
+                    name: "hud_present",
+                    arguments: JSON.stringify({
+                      style: "canvas_text",
+                      position: "top_right",
+                      content: newsSummary,
+                      durationMs: 1500,
+                    }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      };
+      res.write(`data: ${JSON.stringify(toolChunk)}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const cfg = createDefaultConfig();
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+
+    const res = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-hud-fast-finish",
+          inputChannel: "text",
+          text: "总结一下百度今日热门新闻",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-fast-test",
+      }),
+    });
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+    // Must complete in exactly 1 LLM round-trip instead of burning a second 5-10s tail call
+    expect(llmCalls).toBe(1);
+    expect(sse).toContain('"type":"stage_present"');
+    // Multi-line summary must auto-upgrade from canvas_text to high-contrast editorial
+    expect(sse).toContain('"style":"editorial"');
+    expect(sse).toContain("今日百度热门新闻速览");
+    const durMatch = sse.match(/"durationMs":(\d+)/);
+    expect(Number(durMatch?.[1] ?? 0)).toBeGreaterThanOrEqual(12_000);
+  });
 });

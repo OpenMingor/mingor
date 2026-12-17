@@ -57,7 +57,20 @@ function stripThinkingTags(raw: string): string {
     .trim();
 }
 
-function normalizeVisualStyle(style: AmbientHudStyle): "pill" | "canvas_text" | "editorial" | "toast" {
+function normalizeVisualStyle(
+  style: AmbientHudStyle,
+  content?: string,
+): "pill" | "canvas_text" | "editorial" | "toast" {
+  const txt = (content ?? "").trim();
+  const isRichOrLong =
+    txt.includes("\n") ||
+    /^#{1,4}\s/m.test(txt) ||
+    /^\s*[-*•\d]+[.)]?\s/m.test(txt) ||
+    txt.includes("```") ||
+    txt.length > 96;
+  if (isRichOrLong && (style === "canvas_text" || style === "subtitle" || style === "pill" || style === "toast")) {
+    return "editorial";
+  }
   if (style === "subtitle") return "canvas_text";
   if (style === "spotlight") return "editorial";
   return style;
@@ -204,6 +217,9 @@ export function AmbientStageWindow(): React.ReactElement {
   const activeTurnIdRef = useRef<string | null>(null);
   const fadeTimerRef = useRef<number | null>(null);
   const contentMeasureRef = useRef<HTMLDivElement | null>(null);
+  const stageWindowShownRef = useRef<boolean>(false);
+  const remainingMsRef = useRef<number>(remainingMs);
+  remainingMsRef.current = remainingMs;
   const pendingApprovalRef = useRef<PendingStageApproval | null>(pendingApproval);
   pendingApprovalRef.current = pendingApproval;
 
@@ -224,6 +240,7 @@ export function AmbientStageWindow(): React.ReactElement {
       setIsErrorStage(false);
       setFadingOut(false);
       setRemainingMs(0);
+      stageWindowShownRef.current = false;
       void hideAmbientStage();
     }, 220);
   }, [clearFadeTimer]);
@@ -284,13 +301,6 @@ export function AmbientStageWindow(): React.ReactElement {
           };
           setPresentation(dir);
           setRemainingMs(4200);
-          void showAmbientStage({
-            position: "top",
-            widthPx: 560,
-            heightPx: 84,
-            focus: false,
-            clickThrough: true,
-          });
         }),
       ),
       subscribeAsync(() =>
@@ -351,13 +361,6 @@ export function AmbientStageWindow(): React.ReactElement {
               summary: evt.summary,
               hardConfirm: Boolean(evt.hardConfirm),
             });
-            void showAmbientStage({
-              position: "center",
-              widthPx: 680,
-              heightPx: 340,
-              focus: true,
-              clickThrough: false,
-            });
           } else if (evt.type === "stage_present") {
             clearFadeTimer();
             setFadingOut(false);
@@ -369,37 +372,38 @@ export function AmbientStageWindow(): React.ReactElement {
               (evt.presentation.backdropDim ?? 0) > 0.01
                 ? "full_canvas"
                 : (evt.presentation.position ?? "center");
-            const vs = normalizeVisualStyle(evt.presentation.style);
+            const vs = normalizeVisualStyle(
+              evt.presentation.style,
+              evt.presentation.content,
+            );
             const clickThrough =
               effectivePos === "full_canvas" ||
               vs === "pill" ||
               vs === "canvas_text" ||
               vs === "toast";
             // Click-through overlays cannot be manually clicked to close, so always
-            // guarantee a bounded auto-dismiss duration so they never linger forever.
+            // guarantee a generous bounded auto-dismiss duration so they remain easy to read.
+            const minReadableMs =
+              vs === "editorial"
+                ? Math.min(26_000, Math.max(14_000, evt.presentation.content.length * 52))
+                : Math.min(18_000, Math.max(5800, evt.presentation.content.length * 52));
             const safeDuration = clickThrough
               ? evt.presentation.durationMs > 0
-                ? evt.presentation.durationMs
-                : Math.min(18_000, Math.max(6500, evt.presentation.content.length * 48))
-              : evt.presentation.durationMs;
+                ? Math.max(minReadableMs, evt.presentation.durationMs)
+                : minReadableMs
+              : evt.presentation.autoDismiss
+                ? Math.max(minReadableMs, evt.presentation.durationMs)
+                : 0;
             const safeAutoDismiss = clickThrough ? true : evt.presentation.autoDismiss;
             const normalizedPres: AmbientStageDirective = {
               ...evt.presentation,
+              style: vs,
               autoDismiss: safeAutoDismiss,
               durationMs: safeAutoDismiss ? safeDuration : 0,
             };
             setPinned(!safeAutoDismiss || safeDuration === 0);
             setPresentation(normalizedPres);
             setRemainingMs(safeAutoDismiss ? safeDuration : 0);
-            void showAmbientStage({
-              position: effectivePos,
-              nx: evt.presentation.nx,
-              ny: evt.presentation.ny,
-              widthPx: (evt.presentation.maxWidthPx ?? (vs === "pill" ? 560 : 720)) + 20,
-              heightPx: vs === "pill" ? 84 : 220,
-              focus: false,
-              clickThrough,
-            });
           } else if (evt.type === "delta") {
             if (activeTurnIdRef.current && evt.turnId !== activeTurnIdRef.current) {
               activeTurnIdRef.current = evt.turnId;
@@ -413,29 +417,31 @@ export function AmbientStageWindow(): React.ReactElement {
               if (fallbackText.length > 0) {
                 const isShort =
                   fallbackText.length <= 42 && !fallbackText.includes("\n");
+                const isRichOrLong =
+                  fallbackText.includes("\n") || fallbackText.length > 96;
+                const style = isShort
+                  ? "pill"
+                  : isRichOrLong
+                    ? "editorial"
+                    : "canvas_text";
                 const dur = isShort
-                  ? 4800
-                  : Math.min(20_000, Math.max(6500, fallbackText.length * 44));
+                  ? 5500
+                  : isRichOrLong
+                    ? Math.min(26_000, Math.max(14_000, fallbackText.length * 52))
+                    : Math.min(18_000, Math.max(7000, fallbackText.length * 52));
                 setPinned(false);
                 setPresentation({
-                  style: isShort ? "pill" : "canvas_text",
+                  style,
                   tone: "aurora",
-                  fontScale: isShort ? "md" : "xl",
-                  position: isShort ? "top" : "center",
-                  align: "center",
+                  fontScale: isShort ? "md" : isRichOrLong ? "md" : "xl",
+                  position: isShort ? "top" : isRichOrLong ? "bottom" : "center",
+                  align: isRichOrLong ? "left" : "center",
                   content: fallbackText,
                   durationMs: dur,
                   autoDismiss: true,
                   backdropDim: 0,
                 });
                 setRemainingMs(dur);
-                void showAmbientStage({
-                  position: isShort ? "top" : "center",
-                  widthPx: isShort ? 560 : 760,
-                  heightPx: isShort ? 84 : 220,
-                  focus: false,
-                  clickThrough: true,
-                });
               }
             }
           } else if (evt.type === "error") {
@@ -455,13 +461,6 @@ export function AmbientStageWindow(): React.ReactElement {
               backdropDim: 0,
             });
             setRemainingMs(0);
-            void showAmbientStage({
-              position: "top",
-              widthPx: 640,
-              heightPx: 190,
-              focus: false,
-              clickThrough: false,
-            });
           }
         }),
       ),
@@ -490,8 +489,8 @@ export function AmbientStageWindow(): React.ReactElement {
     presentation.durationMs <= 0;
 
   useEffect(() => {
-    if (pauseTimer || remainingMs <= 0) return;
-    const tickMs = 60;
+    if (pauseTimer || remainingMsRef.current <= 0) return;
+    const tickMs = 100;
     const id = window.setInterval(() => {
       setRemainingMs((prev) => {
         const next = prev - tickMs;
@@ -504,7 +503,7 @@ export function AmbientStageWindow(): React.ReactElement {
       });
     }, tickMs);
     return () => window.clearInterval(id);
-  }, [pauseTimer, remainingMs, dismissStage]);
+  }, [pauseTimer, presentation?.id, presentation?.durationMs, dismissStage]);
 
   // Keyboard shortcuts: Esc dismisses / denies; Enter approves hard confirm
   useEffect(() => {
@@ -535,7 +534,7 @@ export function AmbientStageWindow(): React.ReactElement {
       : (presentation?.position ?? "center");
 
   const visualStyle = presentation
-    ? normalizeVisualStyle(presentation.style)
+    ? normalizeVisualStyle(presentation.style, presentation.content)
     : "editorial";
 
   const isClickThroughMode =
@@ -545,40 +544,74 @@ export function AmbientStageWindow(): React.ReactElement {
       visualStyle === "canvas_text" ||
       visualStyle === "toast");
 
-  // Hard safety net: whenever nothing is rendered in Tauri, guarantee the window stays hidden & click-through
-  useEffect(() => {
-    if (isTauriRuntime() && !pendingApproval && !presentation) {
-      void hideAmbientStage();
-    }
-  }, [pendingApproval, presentation]);
-
-  // Fit the frameless Tauri window tightly around the actual content (ONLY when already visible —
-  // never calls `showAmbientStage`, completely eliminating any hide/resize resurrection race!)
+  // Single authoritative window lifecycle controller (eliminates empty-frame flashes and
+  // show/hide races):
+  // - When empty, hide immediately.
+  // - When content mounts, wait 2 animation frames so React & fonts lay out the actual text,
+  //   measure exact rendered dimensions, then invoke `showAmbientStage` once with exact bounds.
+  // - Subsequent dynamic changes (hover/trace/reply expand) only call `resizeAmbientStage`.
   useEffect(() => {
     if (!isTauriRuntime()) return;
+    if (!pendingApproval && !presentation) {
+      stageWindowShownRef.current = false;
+      void hideAmbientStage();
+      return;
+    }
+    if (fadingOut) return;
+
     const el = contentMeasureRef.current;
-    if (!el || fadingOut || (!pendingApproval && !presentation)) return;
+    if (!el) return;
+
     if (effectivePosition === "full_canvas") {
-      void resizeAmbientStage({
+      stageWindowShownRef.current = true;
+      void showAmbientStage({
         position: "full_canvas",
         focus: false,
         clickThrough: true,
       });
       return;
     }
-    let rafId = 0;
+
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
     let lastW = -1;
     let lastH = -1;
     let lastKey = "";
-    const syncBounds = () => {
+
+    const computeBounds = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width <= 4 || rect.height <= 4) return;
-      const padW = isClickThroughMode ? 24 : 28;
-      const padH = isClickThroughMode ? 20 : 28;
-      const desiredW = Math.max(220, Math.min(1240, Math.ceil(rect.width) + padW));
-      const desiredH = Math.max(58, Math.min(680, Math.ceil(rect.height) + padH));
-      const key = `${effectivePosition}:${presentation?.nx ?? ""}:${presentation?.ny ?? ""}:${isClickThroughMode ? 1 : 0}`;
+      const naturalW = Math.max(rect.width, el.scrollWidth);
+      const naturalH = Math.max(rect.height, el.scrollHeight);
+      if (naturalW <= 4 || naturalH <= 4) return null;
+      const padW = isClickThroughMode ? 28 : 32;
+      const padH = isClickThroughMode ? 24 : 32;
+      const preferredMinW = pendingApproval
+        ? 640
+        : visualStyle === "editorial"
+          ? Math.min(920, presentation?.maxWidthPx ?? 640)
+          : visualStyle === "canvas_text"
+            ? Math.min(920, presentation?.maxWidthPx ?? 560)
+            : 260;
+      const desiredW = Math.max(
+        preferredMinW,
+        Math.min(1240, Math.ceil(naturalW) + padW),
+      );
+      const desiredH = Math.max(
+        pendingApproval ? 280 : visualStyle === "editorial" ? 180 : 62,
+        Math.min(680, Math.ceil(naturalH) + padH),
+      );
+      return { desiredW, desiredH };
+    };
+
+    const syncBounds = (allowShow: boolean) => {
+      if (cancelled) return;
+      const measured = computeBounds();
+      if (!measured) return;
+      const { desiredW, desiredH } = measured;
+      const key = `${effectivePosition}:${presentation?.nx ?? ""}:${presentation?.ny ?? ""}:${isClickThroughMode ? 1 : 0}:${pendingApproval ? 1 : 0}`;
       if (
+        !allowShow &&
         Math.abs(desiredW - lastW) < 6 &&
         Math.abs(desiredH - lastH) < 6 &&
         key === lastKey
@@ -588,25 +621,41 @@ export function AmbientStageWindow(): React.ReactElement {
       lastW = desiredW;
       lastH = desiredH;
       lastKey = key;
-      void resizeAmbientStage({
+      const payload = {
         position: effectivePosition,
         nx: presentation?.nx,
         ny: presentation?.ny,
         widthPx: desiredW,
         heightPx: desiredH,
-        focus: false,
+        focus: Boolean(pendingApproval),
         clickThrough: isClickThroughMode,
-      });
+      };
+      if (allowShow || !stageWindowShownRef.current) {
+        stageWindowShownRef.current = true;
+        void showAmbientStage(payload);
+      } else {
+        void resizeAmbientStage(payload);
+      }
     };
+
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        syncBounds(true);
+      });
+    });
+
     const ro = new ResizeObserver(() => {
-      window.cancelAnimationFrame(rafId);
-      rafId = window.requestAnimationFrame(syncBounds);
+      if (!stageWindowShownRef.current) return;
+      window.cancelAnimationFrame(raf2);
+      raf2 = window.requestAnimationFrame(() => syncBounds(false));
     });
     ro.observe(el);
-    rafId = window.requestAnimationFrame(syncBounds);
+
     return () => {
+      cancelled = true;
       ro.disconnect();
-      window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
     };
   }, [
     effectivePosition,

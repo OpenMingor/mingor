@@ -592,13 +592,13 @@ const NATIVE_AGENT_SYSTEM_PROMPT = [
   "For pure conversation or knowledge questions that need no computer actions, answer directly without calling tools.",
   "When the user asks to operate apps, browse/search the web, read screen content, control media, manage files, or draft/send messages, genuinely execute the task using native function-calling tools. NEVER fabricate pseudo-XML tags like <desktop.launch_app> or <｜DSML｜> in plain text.",
   "Dynamic app discovery: you can pass localized Chinese or English names directly to desktop_launch_app (e.g. 网易云音乐, 备忘录, 提醒事项, 谷歌浏览器, Safari, 邮件, 微信). If unsure of an app name, call desktop_list_apps first.",
-  "Primary browser workflow (Chrome / Safari / Edge): ALWAYS prefer `desktop_open_url` to open any website or search URL directly in ONE step (e.g. `desktop_open_url({ url: \"https://www.baidu.com\", appName: \"Google Chrome\" })` or `https://www.baidu.com/s?wd=...`) instead of manually pressing Cmd+T/Cmd+L and typing URLs. To READ, SUMMARIZE, or CLICK content on an open browser webpage (even on a secondary monitor), call `desktop_inspect_ui({ appName: \"Google Chrome\" })` (which extracts the live Page Title, Page URL, document-order webpage body text, and clickable links/buttons/inputs with exact normalized coords); if the webpage is image/canvas-heavy or text is sparse, immediately follow with `desktop_ocr_screen({ targetApp: \"Google Chrome\" })` or `desktop_screenshot({ targetApp: \"Google Chrome\" })`. Only use virtual browser_* tools when the user asks for background research / PiP / not stealing cursor focus.",
+  "Primary browser workflow (Chrome / Safari / Edge): ALWAYS prefer `desktop_open_url` to open any website or search URL directly in ONE step (e.g. `desktop_open_url({ url: \"https://www.baidu.com\", appName: \"Google Chrome\" })` or search directly with `desktop_open_url({ url: \"https://www.baidu.com/s?wd=...\", appName: \"Google Chrome\" })`) instead of manually pressing Cmd+T/Cmd+L and typing URLs. When the user ONLY asks to open a site or run a search (and does NOT ask to read, summarize, or click inside the page), finish immediately after opening/submitting — do NOT waste extra steps calling `desktop_wait` or `desktop_inspect_ui` just to verify! When the user DOES ask to READ, SUMMARIZE, or CLICK content on an open browser webpage (even on a secondary monitor), call `desktop_inspect_ui({ appName: \"Google Chrome\" })` (which extracts the live Page Title, Page URL, document-order webpage body text, and clickable links/buttons/inputs with exact normalized coords); if the webpage is image/canvas-heavy or text is sparse, immediately follow with `desktop_ocr_screen({ targetApp: \"Google Chrome\" })` or `desktop_screenshot({ targetApp: \"Google Chrome\" })`. Only use virtual browser_* tools when the user asks for background research / PiP / not stealing cursor focus.",
   "Multi-monitor awareness: desktop_inspect_ui, desktop_ocr_screen, and desktop_screenshot automatically resolve the monitor hosting the target window and report `Display: <id>` in their output. Pass `displayId` (or `targetApp`) to desktop_click / desktop_scroll when operating windows on a secondary display.",
   "Visual / Electron / Canvas fallback: if desktop_inspect_ui returns sparse or empty controls (common in music players, Electron apps, or rich webpages), IMMEDIATELY call desktop_ocr_screen to read every visible text label with exact normalized (nx, ny) click coordinates, then desktop_click. Never repeat a failing desktop_inspect_ui more than twice.",
   "Media & Clipboard: use desktop_media_control for play/pause/next/previous/volume; use desktop_clipboard_read / desktop_clipboard_write when copying/pasting structured text.",
   "Irreversible external actions (sending emails/messages, deleting files): you may invoke the appropriate tool (e.g. Mail/MCP/script); Mingor's security guard will automatically present an unforgeable confirmation bar to the user before execution.",
   "Batching & focus: you may batch 1-4 sequential tool calls per turn. Emit tool calls cleanly WITHOUT outputting internal English chain-of-thought.",
-  "Ambient spatial output: once done, reply concisely in the user's language (Markdown supported). You may ALSO call hud_present to project text anywhere on screen with zero dialog chrome — choose style ('pill' for Skydive 1-line black capsule, 'canvas_text' for pure transparent frameless big typography directly over the desktop, 'editorial' for clean borderless Markdown summaries), position (top/center/bottom/top_left/top_right/bottom_left/bottom_right/full_canvas or custom nx/ny), fontScale (sm/md/lg/xl/giant), textColorHex/accentHex, backdropDim, and autoDismiss/durationMs.",
+  "Ambient spatial output: once done, reply concisely in the user's language (Markdown supported). Mingor automatically projects your final text reply onto the screen using the optimal high-contrast layout (crisp pill for 1-line acks, frameless typography for short lines, clean borderless dark reading block for multi-item summaries). You ONLY need to call `hud_present` if you intentionally want a custom screen position/color/scale; if you do call `hud_present` for long/list summaries, ALWAYS use `style: \"editorial\"` with a generous `durationMs` (12000-24000) so it stays legible even over bright white webpages.",
 ].join("\n");
 
 const FALLBACK_TEXT_AGENT_SYSTEM_PROMPT = [
@@ -1102,17 +1102,44 @@ function normalizeHudPresentation(
     typeof rawParams["content"] === "string" && rawParams["content"].trim().length > 0
       ? rawParams["content"].trim()
       : fallbackContent.trim() || "已完成。";
+  const hasRichStructure =
+    rawContent.includes("\n") ||
+    /^#{1,4}\s/m.test(rawContent) ||
+    /^\s*[-*•\d]+[.)]?\s/m.test(rawContent) ||
+    rawContent.includes("```");
+  const isLongSummary = hasRichStructure || rawContent.length > 96;
+
+  // Enforce high-contrast editorial sheet for multi-line / long summaries so text never
+  // disappears when projected over bright white webpages (e.g. Baidu / docs).
+  let resolvedStyle = rawParams["style"];
+  if (
+    isLongSummary &&
+    (resolvedStyle === undefined ||
+      resolvedStyle === "canvas_text" ||
+      resolvedStyle === "subtitle" ||
+      resolvedStyle === "pill" ||
+      resolvedStyle === "toast")
+  ) {
+    resolvedStyle = "editorial";
+  }
+
   const autoDismiss =
     typeof rawParams["autoDismiss"] === "boolean"
       ? rawParams["autoDismiss"]
       : rawParams["durationMs"] === 0
         ? false
         : true;
+  const minReadableMs = isLongSummary
+    ? Math.min(24_000, Math.max(12_000, rawContent.length * 46))
+    : 3000;
+  const defaultShortMs = Math.max(5200, rawContent.length * 55);
   const rawDuration =
     typeof rawParams["durationMs"] === "number" && Number.isFinite(rawParams["durationMs"])
-      ? Math.max(0, Math.min(120_000, Math.round(rawParams["durationMs"])))
+      ? rawParams["durationMs"] === 0
+        ? 0
+        : Math.max(minReadableMs, Math.min(120_000, Math.round(rawParams["durationMs"])))
       : autoDismiss
-        ? Math.min(20_000, Math.max(5200, rawContent.length * 45))
+        ? Math.min(24_000, isLongSummary ? minReadableMs : defaultShortMs)
         : 0;
   const accentHex =
     typeof rawParams["accentHex"] === "string" &&
@@ -1143,7 +1170,7 @@ function normalizeHudPresentation(
 
   const candidate = {
     id: `stage-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    style: rawParams["style"],
+    style: resolvedStyle,
     tone: rawParams["tone"],
     fontScale: rawParams["fontScale"],
     position:
@@ -1333,13 +1360,16 @@ function isUnsupportedToolsError(err: unknown): boolean {
 function isUnsupportedImageError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
   return (
-    (msg.includes("400") || msg.includes("422") || msg.includes("invalid") || msg.includes("unsupported")) &&
-    (msg.includes("image") ||
-      msg.includes("vision") ||
-      msg.includes("multimodal") ||
-      msg.includes("content_part") ||
-      msg.includes("image_url") ||
-      msg.includes("media"))
+    msg.includes("400") ||
+    msg.includes("415") ||
+    msg.includes("422") ||
+    ((msg.includes("invalid") || msg.includes("unsupported")) &&
+      (msg.includes("image") ||
+        msg.includes("vision") ||
+        msg.includes("multimodal") ||
+        msg.includes("content_part") ||
+        msg.includes("image_url") ||
+        msg.includes("media")))
   );
 }
 
@@ -1584,6 +1614,23 @@ export class AutonomousAgentLoop {
         return msgs;
       };
 
+      const builtMessages = buildMessages(useNativeTools);
+      const requestHasImages = builtMessages.some(
+        (m) => Array.isArray(m.attachments) && m.attachments.length > 0,
+      );
+
+      // Update live Orb status capsule before starting subsequent planning/summary
+      // LLM cycles so the UI never appears frozen on the previous `✓ desktop.wait` line.
+      if (stepCounter > 0) {
+        const zhPrompt = /[\u4e00-\u9fff]/.test(turn.text) || turn.text.trim().length === 0;
+        emit({
+          type: "stage_narration",
+          turnId: turn.turnId,
+          text: zhPrompt ? "正在整理结果…" : "Synthesizing result…",
+          tone: "aurora",
+        });
+      }
+
       // Never stream raw intermediate planning text into the HUD or TTS before we
       // know whether this turn invokes tools vs produces the final summary reply.
       let completion: Awaited<ReturnType<UnifiedLlmClient["completeText"]>>;
@@ -1591,14 +1638,14 @@ export class AutonomousAgentLoop {
         completion = await this.llm.completeText({
           profile,
           apiKey,
-          messages: buildMessages(useNativeTools),
+          messages: builtMessages,
           tools: useNativeTools ? nativeTools : undefined,
           toolChoice: useNativeTools ? "auto" : undefined,
           enablePromptCaching: config.costPolicy.enablePromptCaching,
           signal,
         });
       } catch (err) {
-        if (allowImagePayloads && isUnsupportedImageError(err)) {
+        if (allowImagePayloads && requestHasImages && isUnsupportedImageError(err)) {
           allowImagePayloads = false;
           completion = await this.llm.completeText({
             profile,
@@ -1670,6 +1717,35 @@ export class AutonomousAgentLoop {
         finalText = sanitizeFinalUserSummary(completion.text, turn.text);
         if (!finalText && lastPresentedContent) {
           finalText = lastPresentedContent;
+        }
+        // Safety fallback: if a reasoning model emitted empty/think-only content after
+        // gathering tool observations, run one tool-free synthesis turn so the user
+        // always receives a clear summary instead of silence.
+        if (!finalText && stepCounter > 0 && !explicitStagePresented) {
+          try {
+            const synthMsgs: LlmMessage[] = [
+              ...buildMessages(useNativeTools),
+              {
+                role: "user",
+                content:
+                  "请直接基于上面已经采集到的网页/屏幕内容，用简洁清晰的 Markdown 总结回答用户的原始问题，不要再调用任何工具。",
+              },
+            ];
+            const synth = await this.llm.completeText({
+              profile,
+              apiKey,
+              messages: synthMsgs,
+              toolChoice: "none",
+              enablePromptCaching: config.costPolicy.enablePromptCaching,
+              signal,
+            });
+            finalText = sanitizeFinalUserSummary(synth.text, turn.text);
+          } catch {
+            // Fall through to deterministic summary below if synthesis fails
+          }
+        }
+        if (!finalText && stepCounter > 0) {
+          finalText = "已完成操作。";
         }
         if (finalText.length > 0) {
           // Never overwrite an explicit `hud_present` directive with a trailing
@@ -1903,6 +1979,28 @@ export class AutonomousAgentLoop {
           totalTokens: budgetGuard.getStats().totalTokens + usedTokens,
           recordedSkillSteps,
           stoppedReason: "host_safety_yield",
+        };
+      }
+
+      // Fast-finish optimization: when the final action of this batch was `hud.present`
+      // and succeeded with no steering interruption, the user already has the final
+      // spatial presentation on screen — return immediately instead of wasting an extra
+      // 5–10s LLM round-trip just to produce an empty/meta acknowledgement.
+      const lastExecutedAction = plannedActions[plannedActions.length - 1];
+      if (
+        !interruptedBySteer &&
+        !abortForUserTakeover &&
+        lastExecutedAction?.tool === "hud.present" &&
+        explicitStagePresented &&
+        lastPresentedContent.length > 0
+      ) {
+        emit({ type: "delta", turnId: turn.turnId, text: lastPresentedContent });
+        return {
+          completed: true,
+          finalText: lastPresentedContent,
+          stepsExecuted: stepCounter,
+          totalTokens: budgetGuard.getStats().totalTokens + usedTokens,
+          recordedSkillSteps,
         };
       }
 

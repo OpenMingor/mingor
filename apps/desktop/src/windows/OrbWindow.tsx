@@ -667,7 +667,14 @@ export function OrbWindow(): React.ReactElement {
               });
             }
           } else if (evt.type === "stage_narration") {
-            // Keep live execution status in the Orb's own top capsule
+            // Keep live execution status in the Orb's own top capsule; when synthesizing
+            // the final answer after tools complete, gently shift from scanning radar to thinking.
+            if (
+              evt.text.includes("正在整理结果") ||
+              evt.text.includes("Synthesizing")
+            ) {
+              setOrbState("thinking");
+            }
             setProcessLine(evt.text);
             setTraceLines((prev) => [...prev.slice(-14), `⋯ ${evt.text}`]);
           } else if (evt.type === "stage_present") {

@@ -48,7 +48,11 @@ export function ActionOverlayWindow(): React.ReactElement {
         const duration = Math.max(400, Math.min(4800, evt.durationMs || 1400));
         const expiresAt = Date.now() + duration;
         setNowMs(Date.now());
-        setEdgeGlowUntil((prev) => Math.max(prev, expiresAt));
+        // Only glow screen edges for active physical input actions (click/scroll/hotkey/type),
+        // not passive read-only scans (`inspect` / `focus`), to avoid distracting translucent flashes.
+        if (evt.kind !== "inspect" && evt.kind !== "focus") {
+          setEdgeGlowUntil((prev) => Math.max(prev, expiresAt));
+        }
 
         if (
           (evt.kind === "click" || evt.kind === "scroll") &&

@@ -496,6 +496,23 @@ async function* streamOpenAiResponses(
         emittedDelta = true;
         yield { type: "delta", text: delta };
       }
+    } else if (evtType === "response.output_text.done") {
+      const text = evt["text"];
+      if (!emittedDelta && typeof text === "string" && text.length > 0) {
+        emittedDelta = true;
+        yield { type: "delta", text };
+      }
+    } else if (evtType === "response.content_part.done") {
+      const part = evt["part"] as { type?: string; text?: string } | undefined;
+      if (
+        !emittedDelta &&
+        part &&
+        typeof part.text === "string" &&
+        part.text.length > 0
+      ) {
+        emittedDelta = true;
+        yield { type: "delta", text: part.text };
+      }
     } else if (evtType === "response.output_item.added") {
       const item = evt["item"] as
         | { id?: string; type?: string; call_id?: string; name?: string; arguments?: string }

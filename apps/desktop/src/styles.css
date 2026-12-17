@@ -2734,18 +2734,24 @@ pre,
   50% { transform: scale(0.84); opacity: 0.68; }
 }
 
-/* Mode B: Pure Transparent Frameless Typography Directly Projected on Screen */
+/* Mode B: Frameless Typography Directly Projected on Screen (Soft Edge-less Contrast Halo for Bright Webpages) */
 .spatial-canvas-text {
-  background: transparent;
+  background: radial-gradient(
+    ellipse 74% 72% at 50% 50%,
+    rgba(6, 10, 20, 0.72) 0%,
+    rgba(6, 10, 20, 0.38) 62%,
+    transparent 100%
+  );
   border: none;
-  padding: 6px 14px;
+  border-radius: 28px;
+  padding: 16px 28px;
   color: var(--stage-text-color, #ffffff);
   text-wrap: balance;
-  /* Crisp multi-layer readable halo ensures high legibility on both light & dark wallpapers with ZERO box */
+  /* Crisp multi-layer readable halo ensures high legibility on both pure-white webpages & dark wallpapers with ZERO hard box */
   text-shadow:
-    0 2px 16px rgba(2, 6, 16, 0.9),
-    0 1px 4px rgba(2, 6, 16, 0.96),
-    0 0 2px rgba(2, 6, 16, 0.94);
+    0 2px 16px rgba(2, 6, 16, 0.94),
+    0 1px 5px rgba(2, 6, 16, 0.98),
+    0 0 2px rgba(2, 6, 16, 0.96);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2789,7 +2795,7 @@ pre,
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
   color: var(--stage-text-color, #f1f5f9);
   overflow: hidden;
-  max-height: 520px;
+  max-height: 580px;
   overflow-y: auto;
 }
 

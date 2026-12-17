@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
-    Position, Size, State, WindowEvent,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, State, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -76,38 +75,81 @@ pub struct AppRuntimeState {
     pub active_turn_gen: Arc<AtomicU64>,
 }
 
-fn find_tauri_monitor_for_display_id(
+fn resolve_platform_display_bounds(
     app: &AppHandle,
     win: &tauri::WebviewWindow,
     display_id: Option<&str>,
-) -> Option<tauri::Monitor> {
+) -> Option<(f64, f64, f64, f64)> {
+    let state = app.state::<AppRuntimeState>();
     let target_id = display_id.map(str::trim).filter(|s| !s.is_empty());
     if let Some(did) = target_id {
-        if did != "main" {
-            let state = app.state::<AppRuntimeState>();
-            if let Some(bounds) = state.platform.get_display_bounds(did) {
-                if let Ok(monitors) = win.available_monitors() {
-                    let mut best: Option<(tauri::Monitor, f64)> = None;
-                    for m in monitors {
-                        let sf = m.scale_factor().max(0.5);
-                        let mx = m.position().x as f64 / sf;
-                        let my = m.position().y as f64 / sf;
-                        let mw = m.size().width as f64 / sf;
-                        let mh = m.size().height as f64 / sf;
-                        let dist = (mx - bounds.origin_x).hypot(my - bounds.origin_y)
-                            + ((mw - bounds.width).abs() + (mh - bounds.height).abs()) * 0.25;
-                        if best.as_ref().is_none_or(|(_, b)| dist < *b) {
-                            best = Some((m, dist));
-                        }
-                    }
-                    if let Some((matched, _)) = best {
-                        return Some(matched);
-                    }
-                }
-            }
+        if let Some(b) = state.platform.get_display_bounds(did) {
+            return Some((b.origin_x, b.origin_y, b.width, b.height));
         }
     }
-    win.primary_monitor().ok().flatten()
+    if let Some(b) = state.platform.get_display_bounds("main") {
+        return Some((b.origin_x, b.origin_y, b.width, b.height));
+    }
+    if let Ok(Some(mon)) = win.primary_monitor() {
+        let sf = mon.scale_factor().max(0.5);
+        return Some((
+            mon.position().x as f64 / sf,
+            mon.position().y as f64 / sf,
+            mon.size().width as f64 / sf,
+            mon.size().height as f64 / sf,
+        ));
+    }
+    None
+}
+
+fn resolve_stage_monitor_bounds(
+    app: &AppHandle,
+    win: &tauri::WebviewWindow,
+) -> (f64, f64, f64, f64) {
+    let state = app.state::<AppRuntimeState>();
+    let displays = state.platform.list_displays();
+
+    // Match the monitor currently hosting the floating Orb using logical size first
+    // (immune to macOS mixed-DPI physical-origin scaling differences between Retina 2x
+    // built-in panels and 1x external displays), then fall back to main display.
+    if !displays.is_empty() {
+        if let Some(orb_mon) = app
+            .get_webview_window("orb")
+            .and_then(|orb| orb.current_monitor().ok().flatten())
+        {
+            let sf = orb_mon.scale_factor().max(0.5);
+            let target_w = orb_mon.size().width as f64 / sf;
+            let target_h = orb_mon.size().height as f64 / sf;
+            if let Some(matched) = displays.iter().min_by(|a, b| {
+                let da = (a.width - target_w).abs() + (a.height - target_h).abs();
+                let db = (b.width - target_w).abs() + (b.height - target_h).abs();
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            }) {
+                return (
+                    matched.origin_x,
+                    matched.origin_y,
+                    matched.width,
+                    matched.height,
+                );
+            }
+        }
+        if let Some(main) = displays.iter().find(|d| d.is_main).or(displays.first()) {
+            return (main.origin_x, main.origin_y, main.width, main.height);
+        }
+    }
+
+    if let Ok(Some(mon)) = win.primary_monitor() {
+        let sf = mon.scale_factor().max(0.5);
+        let p = mon.position();
+        let s = mon.size();
+        return (
+            p.x as f64 / sf,
+            p.y as f64 / sf,
+            s.width as f64 / sf,
+            s.height as f64 / sf,
+        );
+    }
+    (0.0, 0.0, 1440.0, 900.0)
 }
 
 fn dispatch_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>, event: ActionOverlayEvent) {
@@ -124,15 +166,13 @@ fn dispatch_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>, event: Ac
         let Some(win) = app_main.get_webview_window("action-overlay") else {
             return;
         };
-        // Align strictly to the target display's physical bounds (supports both primary
-        // and secondary monitors in multi-display setups) so DisplayNormalizedCoord maps 1:1.
-        if let Some(mon) =
-            find_tauri_monitor_for_display_id(&app_main, &win, evt_for_main.display_id.as_deref())
+        // Align strictly to the target display's native OS logical bounds (CGDisplayBounds /
+        // Win32 MonitorInfo) so mixed-DPI multi-monitor setups map (nx, ny) 1:1 with zero drift.
+        if let Some((ox, oy, w, h)) =
+            resolve_platform_display_bounds(&app_main, &win, evt_for_main.display_id.as_deref())
         {
-            let pos = mon.position();
-            let sz = mon.size();
-            let _ = win.set_position(Position::Physical(PhysicalPosition::new(pos.x, pos.y)));
-            let _ = win.set_size(Size::Physical(PhysicalSize::new(sz.width, sz.height)));
+            let _ = win.set_position(Position::Logical(LogicalPosition::new(ox, oy)));
+            let _ = win.set_size(Size::Logical(LogicalSize::new(w, h)));
         }
         let _ = win.set_focusable(false);
         let _ = win.set_ignore_cursor_events(true);
@@ -219,25 +259,7 @@ fn show_ambient_stage_window(
         if only_if_visible && !win.is_visible().unwrap_or(false) {
             return;
         }
-        // Follow the monitor where the user's floating Orb lives (falls back to primary monitor)
-        // and use that monitor's own scale factor for accurate mixed-DPI multi-monitor placement.
-        let target_mon = app_main
-            .get_webview_window("orb")
-            .and_then(|orb| orb.current_monitor().ok().flatten())
-            .or_else(|| win.primary_monitor().ok().flatten());
-        let (mon_x, mon_y, mon_w, mon_h) = if let Some(mon) = target_mon {
-            let scale = mon.scale_factor().max(0.5);
-            let p = mon.position();
-            let s = mon.size();
-            (
-                p.x as f64 / scale,
-                p.y as f64 / scale,
-                s.width as f64 / scale,
-                s.height as f64 / scale,
-            )
-        } else {
-            (0.0, 0.0, 1440.0, 900.0)
-        };
+        let (mon_x, mon_y, mon_w, mon_h) = resolve_stage_monitor_bounds(&app_main, &win);
 
         let is_full_canvas = placement.position == "full_canvas";
         // Hard safety invariant: a full-screen transparent overlay MUST ALWAYS be
@@ -1675,93 +1697,19 @@ fn handle_stream_side_effects(
     match evt_type {
         "approval_required" => {
             let _ = app.emit("mingor://orb-state", "waiting_approval");
-            let hard_confirm = json_val
-                .get("hardConfirm")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if use_ambient_canvas || hard_confirm {
-                show_ambient_stage_window(
-                    app,
-                    AmbientStagePlacement {
-                        position: "center".into(),
-                        nx: None,
-                        ny: None,
-                        width_px: Some(680.0),
-                        height_px: Some(340.0),
-                        focus: true,
-                        click_through: false,
-                    },
-                    false,
-                );
-            }
+            // Window presentation is triggered by AmbientStageWindow.tsx right after React
+            // mounts the approval card so no empty translucent frame ever flashes on screen.
         }
         "stage_narration" => {
             // Execution status & live narration stay inside the floating Orb capsule;
             // only final outputs project onto the spatial canvas.
         }
         "stage_present" => {
-            if use_ambient_canvas {
-                let pres = json_val.get("presentation");
-                let style = pres
-                    .and_then(|p| p.get("style"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("canvas_text");
-                let pos = pres
-                    .and_then(|p| p.get("position"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("center")
-                    .to_string();
-                let nx = pres.and_then(|p| p.get("nx")).and_then(|v| v.as_f64());
-                let ny = pres.and_then(|p| p.get("ny")).and_then(|v| v.as_f64());
-                let max_w = pres
-                    .and_then(|p| p.get("maxWidthPx"))
-                    .and_then(|v| v.as_f64())
-                    .map(|w| w + 24.0);
-                let backdrop_dim = pres
-                    .and_then(|p| p.get("backdropDim"))
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0);
-                let effective_pos = if backdrop_dim > 0.01 {
-                    "full_canvas".into()
-                } else {
-                    pos
-                };
-                // Pure floating typography / pills / full-canvas overlays are ALWAYS 100%
-                // click-through so they NEVER block desktop buttons underneath. Only compact
-                // editorial reading sheets capture pointer hover/clicks strictly within bounds.
-                let click_through = effective_pos == "full_canvas"
-                    || matches!(style, "pill" | "canvas_text" | "subtitle" | "toast");
-                show_ambient_stage_window(
-                    app,
-                    AmbientStagePlacement {
-                        position: effective_pos,
-                        nx,
-                        ny,
-                        width_px: max_w.or(Some(if style == "pill" { 560.0 } else { 740.0 })),
-                        height_px: Some(if style == "pill" { 84.0 } else { 220.0 }),
-                        focus: false,
-                        click_through,
-                    },
-                    false,
-                );
-            }
+            // AmbientStageWindow.tsx measures the mounted DOM and invokes `show_ambient_stage`
+            // on the first paint frame so text is always rendered before the window appears.
         }
         "error" => {
-            if use_ambient_canvas {
-                show_ambient_stage_window(
-                    app,
-                    AmbientStagePlacement {
-                        position: "top".into(),
-                        nx: None,
-                        ny: None,
-                        width_px: Some(620.0),
-                        height_px: Some(170.0),
-                        focus: false,
-                        click_through: false,
-                    },
-                    false,
-                );
-            }
+            // Handled and sized cleanly by AmbientStageWindow.tsx after DOM mount.
         }
         "tool_call" => {
             let _ = app.emit("mingor://orb-state", "acting");
