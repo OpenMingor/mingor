@@ -64,6 +64,7 @@ export class StreamingSpeechPlayer {
   private speaking = false;
   private activeAudio: HTMLAudioElement | null = null;
   private generationId = 0;
+  private lastEnqueuedClause = "";
   private onErrorCb: ((message: string) => void) | null = null;
 
   setErrorHandler(cb: ((message: string) => void) | null): void {
@@ -97,6 +98,7 @@ export class StreamingSpeechPlayer {
     this.generationId += 1;
     this.chunker.reset();
     this.queue.length = 0;
+    this.lastEnqueuedClause = "";
     this.speaking = false;
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -109,7 +111,14 @@ export class StreamingSpeechPlayer {
   }
 
   private enqueueClause(clause: string, voiceConfig: VoiceEngineConfig): void {
-    this.queue.push(clause);
+    const normalized = clause.trim();
+    if (!normalized) return;
+    // Guard against duplicate clause replay or runaway queue buildup
+    if (normalized === this.lastEnqueuedClause || this.queue.length >= 16) {
+      return;
+    }
+    this.lastEnqueuedClause = normalized;
+    this.queue.push(normalized);
     if (!this.speaking) {
       void this.drainQueue(this.generationId, voiceConfig);
     }
@@ -151,11 +160,17 @@ export class StreamingSpeechPlayer {
     }
 
     return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = voiceConfig.sttLanguage || "zh-CN";
       utter.rate = voiceConfig.ttsSpeed;
-      utter.onend = () => resolve();
-      utter.onerror = () => resolve();
+      utter.onend = done;
+      utter.onerror = done;
       window.speechSynthesis.speak(utter);
     });
   }

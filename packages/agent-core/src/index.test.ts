@@ -1559,4 +1559,98 @@ describe("@mingor/agent-core", () => {
     expect(llmTurnBodies[2]).not.toContain("RkFLRV9KUEVHX0ZSQU1F");
     expect(sse).toContain("看屏并点击完成。");
   });
+
+  it("never leaks intermediate English planning monologue into HUD deltas or TTS across tool turns", async () => {
+    const token = "h".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const mockBridge = await startMockServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, output: "Typed text into active window." }));
+    });
+
+    let turn = 0;
+    const mockLlm = await startMockServer((_req, res) => {
+      turn += 1;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (turn === 1) {
+        // Model emits English planning monologue in `content` AND a tool_call in the same turn
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content:
+                    "The user wants to type text into the input box of the currently active app Antigravity.",
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_type_1",
+                      type: "function",
+                      function: { name: "desktop_type", arguments: '{"text":"测试"}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+      } else {
+        // Final summary turn with leading leaked English monologue paragraph + concise Chinese summary
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content:
+                    "The user wants to type text into Antigravity. It succeeded.\n\n已在 Antigravity 输入框中输入了“测试”。",
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const cfg = createDefaultConfig();
+    cfg.actionApprovalPolicy = "auto_allow";
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+
+    const res = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-no-thought-leak-1",
+          inputChannel: "voice",
+          text: "在我当前反重力这个App里面给我输入框里面输入一段文字",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-main",
+        hostBridgeUrl: mockBridge.url,
+      }),
+    });
+
+    const sse = await res.text();
+    expect(sse).not.toContain("The user wants to type text");
+    expect(sse).toContain("已在 Antigravity 输入框中输入了“测试”。");
+  });
 });

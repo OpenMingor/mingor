@@ -649,6 +649,11 @@ export function OrbWindow(): React.ReactElement {
             });
           } else if (evt.type === "tool_call") {
             setOrbState("acting");
+            // Reset any stray draft text/speech if a tool step begins so only
+            // the final concise summary appears in the result HUD and TTS.
+            rawAnswerStreamRef.current = "";
+            spokenAnswerLenRef.current = 0;
+            ttsRef.current?.stop();
             const paramPreview = Object.entries(evt.rawMechanicalParams)
               .slice(0, 2)
               .map(([k, v]) => `${k}=${v}`)
@@ -1369,6 +1374,7 @@ export function OrbWindow(): React.ReactElement {
                 type="button"
                 className="icon-ghost-btn close-btn"
                 onClick={() => {
+                  ttsRef.current?.stop();
                   setHudPinned(false);
                   setShowHud(false);
                   setTraceExpanded(false);
