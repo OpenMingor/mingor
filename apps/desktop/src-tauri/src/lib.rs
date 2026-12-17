@@ -703,6 +703,7 @@ fn sync_orb_window_layout(
 
         let _ = win.set_size(Size::Logical(LogicalSize::new(next_ew, next_eh)));
         let _ = win.set_position(Position::Logical(LogicalPosition::new(new_x, new_y)));
+        let _ = win.set_shadow(false);
 
         layout.expanded = true;
         layout.placement = placement.clone();
@@ -716,6 +717,7 @@ fn sync_orb_window_layout(
 
         let _ = win.set_size(Size::Logical(LogicalSize::new(next_cw, next_ch)));
         let _ = win.set_position(Position::Logical(LogicalPosition::new(new_x, new_y)));
+        let _ = win.set_shadow(false);
 
         layout.expanded = false;
         layout.placement = "above".into();
@@ -1971,6 +1973,13 @@ pub fn run() {
             }
             if let Some(vsc) = voice_shortcut {
                 let _ = app.global_shortcut().register(vsc);
+            }
+
+            // Ensure every transparent frameless window has zero native OS shadow backing
+            for label in ["orb", "command-bar", "pip-stage", "action-overlay"] {
+                if let Some(w) = app.get_webview_window(label) {
+                    let _ = w.set_shadow(false);
+                }
             }
 
             // Harden fullscreen action-overlay window: strictly click-through & non-focusable

@@ -635,8 +635,8 @@ export class ExpressiveCompanionTheme implements OrbThemePlugin {
     const rx = r * 0.64 * heightFactor;
     const ry = r * 0.14 * heightFactor;
     const grad = ctx.createRadialGradient(cx, shadowY, 0, cx, shadowY, rx);
-    grad.addColorStop(0, "rgba(0, 0, 0, 0.38)");
-    grad.addColorStop(0.6, "rgba(0, 0, 0, 0.14)");
+    grad.addColorStop(0, "rgba(0, 0, 0, 0.14)");
+    grad.addColorStop(0.55, "rgba(0, 0, 0, 0.04)");
     grad.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.save();
     ctx.translate(cx, shadowY);
@@ -655,17 +655,17 @@ export class ExpressiveCompanionTheme implements OrbThemePlugin {
     r: number,
     audioPulse: number,
   ): void {
-    const outer = r * (1.58 + audioPulse * 2.2 + this.approvalBlend * 0.15);
-    const alpha =
-      (0.16 +
-        this.listeningBlend * 0.14 +
-        this.actingBlend * 0.12 +
-        this.approvalBlend * 0.18 +
-        audioPulse * 0.8) *
-      (1 - this.sleepBlend * 0.55);
-    const grad = ctx.createRadialGradient(cx, cy, r * 0.3, cx, cy, outer);
+    const activeAura =
+      this.listeningBlend * 0.16 +
+      this.actingBlend * 0.13 +
+      this.approvalBlend * 0.18 +
+      audioPulse * 0.72;
+    const alpha = activeAura * (1 - this.sleepBlend * 0.55);
+    if (alpha < 0.015) return;
+    const outer = r * (1.36 + audioPulse * 1.8 + this.approvalBlend * 0.12);
+    const grad = ctx.createRadialGradient(cx, cy, r * 0.35, cx, cy, outer);
     grad.addColorStop(0, rgba(this.palette.aura, alpha));
-    grad.addColorStop(0.55, rgba(this.palette.aura, alpha * 0.34));
+    grad.addColorStop(0.55, rgba(this.palette.aura, alpha * 0.28));
     grad.addColorStop(1, rgba(this.palette.aura, 0));
     ctx.beginPath();
     ctx.arc(cx, cy, outer, 0, Math.PI * 2);

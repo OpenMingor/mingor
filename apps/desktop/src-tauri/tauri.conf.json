@@ -37,7 +37,7 @@
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
-        "shadow": true,
+        "shadow": false,
         "center": true,
         "visible": false,
         "skipTaskbar": true
@@ -52,7 +52,7 @@
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
-        "shadow": true,
+        "shadow": false,
         "center": false,
         "x": 460,
         "y": 420,
