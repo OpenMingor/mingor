@@ -1057,29 +1057,54 @@ export function OrbWindow(): React.ReactElement {
 
   const quickFixCta: { label: string; tab: "models" | "security" } | null =
     useMemo(() => {
-      const text = `${hudMeta} ${hudText}`.toLowerCase();
-      if (
-        hudMeta === "ERROR" ||
-        text.includes("401") ||
-        text.includes("authentication") ||
-        text.includes("api key") ||
-        text.includes("钥匙串") ||
-        text.includes("0-key") ||
-        text.includes("sidecar")
-      ) {
-        return { label: msg.orb.fixOpenModels, tab: "models" };
+      const isErrorBanner = hudMeta === "ERROR";
+      const isVoiceNotice =
+        hudMeta === msg.orb.voiceTipTitle ||
+        hudMeta === msg.orb.nativeAudioReadyTitle;
+      if (!isErrorBanner && !isVoiceNotice) {
+        return null;
       }
+
+      const text = hudText.toLowerCase();
       if (
         text.includes("辅助功能") ||
         text.includes("屏幕录制") ||
         text.includes("语音识别") ||
         text.includes("麦克风") ||
-        text.includes("permission")
+        text.includes("accessibility") ||
+        text.includes("screen recording") ||
+        text.includes("microphone") ||
+        text.includes("permission") ||
+        text.includes("未授权")
       ) {
         return { label: msg.orb.fixOpenSecurity, tab: "security" };
       }
+
+      if (
+        isErrorBanner &&
+        (text.includes("401") ||
+          text.includes("403") ||
+          text.includes("authentication") ||
+          text.includes("unauthorized") ||
+          text.includes("api key") ||
+          text.includes("未配置") ||
+          text.includes("钥匙串") ||
+          text.includes("vault") ||
+          text.includes("sidecar") ||
+          text.includes("provider"))
+      ) {
+        return { label: msg.orb.fixOpenModels, tab: "models" };
+      }
+
       return null;
-    }, [hudMeta, hudText, msg.orb.fixOpenModels, msg.orb.fixOpenSecurity]);
+    }, [
+      hudMeta,
+      hudText,
+      msg.orb.fixOpenModels,
+      msg.orb.fixOpenSecurity,
+      msg.orb.nativeAudioReadyTitle,
+      msg.orb.voiceTipTitle,
+    ]);
 
   const handleCompanionPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
