@@ -5,15 +5,17 @@ use std::sync::RwLock;
 use super::traits::{
     AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
     DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
-    InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
-    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SecretProtectionProvider,
-    SpeechRecognizerProvider, SpeechTranscriptionResult, UiTreeSnapshot,
+    InputController, InstalledAppInfo, MediaAction, MouseButton, OcrScreenResult, OcrTextBlock,
+    PermissionManager, PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor,
+    ScreenPerceptionProvider, SecretProtectionProvider, SpeechRecognizerProvider,
+    SpeechTranscriptionResult, UiTreeSnapshot,
 };
 
 /// Headless cross-platform mock used in automated CI tests across macOS/Windows/Linux.
 pub struct MockPlatform {
     foreground: RwLock<ForegroundAppInfo>,
     last_external: RwLock<Option<ExternalWindowRef>>,
+    clipboard: RwLock<String>,
 }
 
 impl MockPlatform {
@@ -21,6 +23,7 @@ impl MockPlatform {
         Self {
             foreground: RwLock::new(foreground),
             last_external: RwLock::new(None),
+            clipboard: RwLock::new(String::new()),
         }
     }
 
@@ -87,6 +90,7 @@ impl AccessibilityProvider for MockPlatform {
         Ok(UiTreeSnapshot {
             target_app: target.app_name.clone(),
             nodes: Vec::new(),
+            web_text_excerpt: String::new(),
         })
     }
 }
@@ -127,6 +131,26 @@ impl InputController for MockPlatform {
     fn get_cursor_position(&self) -> PlatformResult<(f64, f64)> {
         Ok((640.0, 400.0))
     }
+
+    fn media_control(&self, _action: MediaAction) -> PlatformResult<()> {
+        Ok(())
+    }
+
+    fn read_clipboard(&self) -> PlatformResult<String> {
+        self.clipboard
+            .read()
+            .map(|g| g.clone())
+            .map_err(|e| PlatformError::Internal(e.to_string()))
+    }
+
+    fn write_clipboard(&self, text: &str) -> PlatformResult<()> {
+        let mut g = self
+            .clipboard
+            .write()
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+        *g = text.to_string();
+        Ok(())
+    }
 }
 
 impl ApplicationLauncher for MockPlatform {
@@ -135,6 +159,23 @@ impl ApplicationLauncher for MockPlatform {
             return Err(PlatformError::Internal("empty app name".into()));
         }
         Ok(())
+    }
+
+    fn list_installed_apps(&self) -> PlatformResult<Vec<InstalledAppInfo>> {
+        Ok(vec![
+            InstalledAppInfo {
+                name: "NeteaseMusic".into(),
+                localized_name: "网易云音乐".into(),
+                bundle_id: "com.netease.163music".into(),
+                path: "/Applications/NeteaseMusic.app".into(),
+            },
+            InstalledAppInfo {
+                name: "Notes".into(),
+                localized_name: "备忘录".into(),
+                bundle_id: "com.apple.Notes".into(),
+                path: "/System/Applications/Notes.app".into(),
+            },
+        ])
     }
 }
 
@@ -157,6 +198,22 @@ impl ScreenPerceptionProvider for MockPlatform {
 
     fn capture_active_screen(&self, _max_dimension_px: u32) -> PlatformResult<CapturedScreenFrame> {
         Err(PlatformError::PermissionDenied("mock_headless".into()))
+    }
+
+    fn ocr_active_screen(&self, _language: &str) -> PlatformResult<OcrScreenResult> {
+        Ok(OcrScreenResult {
+            blocks: vec![OcrTextBlock {
+                text: "播放全部".into(),
+                confidence: 0.99,
+                bounds: DisplayNormalizedCoord {
+                    display_id: "main".into(),
+                    nx: 0.32,
+                    ny: 0.42,
+                },
+            }],
+            latency_ms: 4,
+            engine: "mock_ocr".into(),
+        })
     }
 }
 

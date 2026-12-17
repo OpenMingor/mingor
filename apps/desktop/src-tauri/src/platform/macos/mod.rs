@@ -13,11 +13,13 @@ use std::ffi::{c_char, c_void, CStr, CString};
 #[cfg(target_os = "macos")]
 use std::fs;
 #[cfg(target_os = "macos")]
+use std::io::Write as _;
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
-use std::process::Command;
+use std::process::{Command, Stdio};
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 #[cfg(target_os = "macos")]
@@ -31,10 +33,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::traits::{
     AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
     DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
-    InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
-    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SecretProtectionProvider,
-    SpeechRecognizerProvider, SpeechTranscriptionResult, SystemPermissionCheck, UiTreeNode,
-    UiTreeSnapshot,
+    InputController, InstalledAppInfo, MediaAction, MouseButton, OcrScreenResult, OcrTextBlock,
+    PermissionManager, PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor,
+    ScreenPerceptionProvider, SecretProtectionProvider, SpeechRecognizerProvider,
+    SpeechTranscriptionResult, SystemPermissionCheck, UiTreeNode, UiTreeSnapshot,
 };
 
 #[cfg(target_os = "macos")]
@@ -184,6 +186,11 @@ mod native_cg {
             element: *const c_void,
             attribute: *const c_void,
             value: *mut *const c_void,
+        ) -> i32;
+        pub fn AXUIElementSetAttributeValue(
+            element: *const c_void,
+            attribute: *const c_void,
+            value: *const c_void,
         ) -> i32;
         pub fn AXValueGetValue(value: *const c_void, the_type: i32, value_ptr: *mut c_void)
             -> bool;
@@ -573,8 +580,26 @@ fn is_useful_ax_role(role: &str) -> bool {
             | "AXComboBox"
             | "AXDisclosureTriangle"
             | "AXStaticText"
+            | "AXHeading"
             | "AXCell"
             | "AXRow"
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn is_layout_passthrough_ax_role(role: &str) -> bool {
+    matches!(
+        role,
+        "AXGroup"
+            | "AXScrollArea"
+            | "AXSplitGroup"
+            | "AXLayoutArea"
+            | "AXLayoutItem"
+            | "AXGenericElement"
+            | "AXWebArea"
+            | "AXList"
+            | "AXOutline"
+            | "AXTable"
     )
 }
 
@@ -1000,6 +1025,7 @@ impl AccessibilityProvider for MacOsPlatform {
             return Ok(UiTreeSnapshot {
                 target_app: target.app_name.clone(),
                 nodes: Vec::new(),
+                web_text_excerpt: String::new(),
             });
         }
 
@@ -1008,8 +1034,22 @@ impl AccessibilityProvider for MacOsPlatform {
             return Ok(UiTreeSnapshot {
                 target_app: target.app_name.clone(),
                 nodes: Vec::new(),
+                web_text_excerpt: String::new(),
             });
         };
+
+        // Unlock hidden Chromium / Electron / Chrome internal accessibility trees
+        for attr in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+            if let Some(attr_cf) = cf_str(attr) {
+                unsafe {
+                    let _ = AXUIElementSetAttributeValue(
+                        app_elem.as_ptr(),
+                        attr_cf.as_ptr(),
+                        kCFBooleanTrue,
+                    );
+                }
+            }
+        }
 
         let root_window = ax_copy_attr(app_elem.as_ptr(), "AXFocusedWindow").or_else(|| {
             let wins = ax_copy_attr(app_elem.as_ptr(), "AXWindows")?;
@@ -1028,6 +1068,7 @@ impl AccessibilityProvider for MacOsPlatform {
             return Ok(UiTreeSnapshot {
                 target_app: target.app_name.clone(),
                 nodes: Vec::new(),
+                web_text_excerpt: String::new(),
             });
         };
 
@@ -1035,37 +1076,56 @@ impl AccessibilityProvider for MacOsPlatform {
         let disp_w = display.size.width.max(1.0);
         let disp_h = display.size.height.max(1.0);
 
-        let depth_cap = max_depth.clamp(1, 6);
+        let depth_cap = max_depth.clamp(1, 18);
         let mut nodes: Vec<UiTreeNode> = Vec::new();
-        let mut queue: VecDeque<(OwnedCf, u8)> = VecDeque::new();
-        queue.push_back((root, 0));
+        let mut web_text_parts: Vec<String> = Vec::new();
+        let mut web_text_chars: usize = 0;
+        let mut queue: VecDeque<(OwnedCf, u8, bool)> = VecDeque::new();
+        queue.push_back((root, 0, false));
 
         let mut visited = 0usize;
-        const MAX_VISITED: usize = 420;
-        const MAX_NODES: usize = 80;
+        const MAX_VISITED: usize = 1200;
+        const MAX_NODES: usize = 120;
+        const MAX_WEB_TEXT_CHARS: usize = 3200;
 
-        while let Some((elem, depth)) = queue.pop_front() {
-            if visited >= MAX_VISITED || nodes.len() >= MAX_NODES {
+        while let Some((elem, depth, in_web_area)) = queue.pop_front() {
+            if visited >= MAX_VISITED
+                || (nodes.len() >= MAX_NODES && web_text_chars >= MAX_WEB_TEXT_CHARS)
+            {
                 break;
             }
             visited += 1;
 
             let role = ax_get_string(elem.as_ptr(), "AXRole").unwrap_or_default();
+            let next_in_web = in_web_area || role == "AXWebArea";
+
             if is_useful_ax_role(&role) {
                 let label = ax_get_string(elem.as_ptr(), "AXTitle")
                     .or_else(|| ax_get_string(elem.as_ptr(), "AXDescription"))
                     .or_else(|| ax_get_string(elem.as_ptr(), "AXPlaceholderValue"))
                     .or_else(|| ax_get_string(elem.as_ptr(), "AXValue"))
                     .unwrap_or_default()
-                    .chars()
-                    .take(80)
-                    .collect::<String>();
+                    .trim()
+                    .to_string();
 
+                if next_in_web
+                    && web_text_chars < MAX_WEB_TEXT_CHARS
+                    && matches!(role.as_str(), "AXStaticText" | "AXHeading" | "AXLink")
+                    && label.chars().count() >= 2
+                {
+                    let snippet: String = label.chars().take(240).collect();
+                    if web_text_parts.last().map(String::as_str) != Some(snippet.as_str()) {
+                        web_text_chars += snippet.chars().count();
+                        web_text_parts.push(snippet);
+                    }
+                }
+
+                let compact_label: String = label.chars().take(80).collect();
                 let is_input_role = matches!(
                     role.as_str(),
                     "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
                 );
-                if !label.is_empty() || is_input_role {
+                if nodes.len() < MAX_NODES && (!compact_label.is_empty() || is_input_role) {
                     if let (Some(pos), Some(sz)) = (
                         ax_get_point(elem.as_ptr(), "AXPosition"),
                         ax_get_size(elem.as_ptr(), "AXSize"),
@@ -1079,7 +1139,7 @@ impl AccessibilityProvider for MacOsPlatform {
                                 nodes.push(UiTreeNode {
                                     id: format!("ax-{}", nodes.len() + 1),
                                     role: role.clone(),
-                                    label,
+                                    label: compact_label,
                                     bounds: DisplayNormalizedCoord {
                                         display_id: "main".into(),
                                         nx,
@@ -1092,17 +1152,23 @@ impl AccessibilityProvider for MacOsPlatform {
                 }
             }
 
+            let next_depth = if is_layout_passthrough_ax_role(&role) {
+                depth
+            } else {
+                depth.saturating_add(1)
+            };
+
             if depth < depth_cap {
                 if let Some(children) = ax_copy_attr(elem.as_ptr(), "AXChildren") {
                     unsafe {
                         if CFGetTypeID(children.as_ptr()) == CFArrayGetTypeID() {
-                            let count = CFArrayGetCount(children.as_ptr()).min(48);
+                            let count = CFArrayGetCount(children.as_ptr()).min(64);
                             let ax_type = AXUIElementGetTypeID();
                             for idx in 0..count {
                                 let child = CFArrayGetValueAtIndex(children.as_ptr(), idx);
                                 if !child.is_null() && CFGetTypeID(child) == ax_type {
                                     if let Some(retained) = OwnedCf::retain_borrowed(child) {
-                                        queue.push_back((retained, depth + 1));
+                                        queue.push_back((retained, next_depth, next_in_web));
                                     }
                                 }
                             }
@@ -1115,6 +1181,7 @@ impl AccessibilityProvider for MacOsPlatform {
         Ok(UiTreeSnapshot {
             target_app: target.app_name.clone(),
             nodes,
+            web_text_excerpt: web_text_parts.join("\n"),
         })
     }
 }
@@ -1320,6 +1387,172 @@ impl InputController for MacOsPlatform {
         let pt = unsafe { CGEventGetLocation(evt.as_ptr()) };
         Ok((pt.x, pt.y))
     }
+
+    fn media_control(&self, action: MediaAction) -> PlatformResult<()> {
+        if !native_cg::has_accessibility_permission() {
+            return Err(PlatformError::PermissionDenied("accessibility".into()));
+        }
+        let nx_key = match action {
+            MediaAction::PlayPause => 16,
+            MediaAction::Next => 17,
+            MediaAction::Previous => 18,
+            MediaAction::VolumeUp => 0,
+            MediaAction::VolumeDown => 1,
+            MediaAction::Mute => 7,
+        };
+        native_vision::post_media_key(nx_key)
+    }
+
+    fn read_clipboard(&self) -> PlatformResult<String> {
+        let out = Command::new("/usr/bin/pbpaste")
+            .output()
+            .map_err(|e| PlatformError::Internal(format!("pbpaste failed: {e}")))?;
+        if !out.status.success() {
+            return Err(PlatformError::Internal("pbpaste returned non-zero".into()));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn write_clipboard(&self, text: &str) -> PlatformResult<()> {
+        let mut child = Command::new("/usr/bin/pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| PlatformError::Internal(format!("pbcopy failed: {e}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| PlatformError::Internal(format!("pbcopy write failed: {e}")))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| PlatformError::Internal(format!("pbcopy wait failed: {e}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(PlatformError::Internal("pbcopy returned non-zero".into()))
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod native_vision {
+    use super::{
+        c_char, CStr, CString, DisplayNormalizedCoord, InstalledAppInfo, OcrTextBlock, Path,
+        PlatformError, PlatformResult,
+    };
+
+    extern "C" {
+        fn mingor_macos_ocr_image_file(
+            image_path: *const c_char,
+            locale_id: *const c_char,
+            out_json: *mut *mut c_char,
+            out_error: *mut *mut c_char,
+        ) -> i32;
+        fn mingor_macos_list_installed_apps(out_json: *mut *mut c_char) -> i32;
+        fn mingor_macos_post_media_key(nx_key_type: i32) -> i32;
+        fn mingor_macos_vision_free_cstr(ptr: *mut c_char);
+    }
+
+    struct OwnedVisionStr(*mut c_char);
+
+    impl OwnedVisionStr {
+        fn into_string(self) -> String {
+            if self.0.is_null() {
+                return String::new();
+            }
+            unsafe { CStr::from_ptr(self.0).to_string_lossy().into_owned() }
+        }
+    }
+
+    impl Drop for OwnedVisionStr {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { mingor_macos_vision_free_cstr(self.0) };
+            }
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RawOcrItem {
+        text: String,
+        confidence: f32,
+        nx: f64,
+        ny: f64,
+    }
+
+    pub fn ocr_image_file(image_path: &Path, locale: &str) -> PlatformResult<Vec<OcrTextBlock>> {
+        let path_str = image_path
+            .to_str()
+            .ok_or_else(|| PlatformError::Internal("invalid OCR image path".into()))?;
+        let c_path = CString::new(path_str)
+            .map_err(|_| PlatformError::Internal("OCR image path contains NUL".into()))?;
+        let c_locale = CString::new(if locale.trim().is_empty() {
+            "zh-Hans"
+        } else {
+            locale.trim()
+        })
+        .map_err(|_| PlatformError::Internal("OCR locale contains NUL".into()))?;
+
+        let mut raw_json: *mut c_char = std::ptr::null_mut();
+        let mut raw_err: *mut c_char = std::ptr::null_mut();
+        let code = unsafe {
+            mingor_macos_ocr_image_file(
+                c_path.as_ptr(),
+                c_locale.as_ptr(),
+                &mut raw_json,
+                &mut raw_err,
+            )
+        };
+        let owned_json = OwnedVisionStr(raw_json);
+        let owned_err = OwnedVisionStr(raw_err);
+
+        if code != 0 {
+            let msg = owned_err.into_string();
+            return Err(PlatformError::Internal(if msg.is_empty() {
+                "macOS Vision OCR failed".into()
+            } else {
+                msg
+            }));
+        }
+
+        let json_str = owned_json.into_string();
+        let items: Vec<RawOcrItem> = serde_json::from_str(&json_str)
+            .map_err(|e| PlatformError::Internal(format!("invalid Vision OCR JSON: {e}")))?;
+
+        Ok(items
+            .into_iter()
+            .map(|it| OcrTextBlock {
+                text: it.text,
+                confidence: it.confidence,
+                bounds: DisplayNormalizedCoord {
+                    display_id: "main".into(),
+                    nx: it.nx.clamp(0.0, 1.0),
+                    ny: it.ny.clamp(0.0, 1.0),
+                },
+            })
+            .collect())
+    }
+
+    pub fn list_installed_apps() -> Vec<InstalledAppInfo> {
+        let mut raw_json: *mut c_char = std::ptr::null_mut();
+        let code = unsafe { mingor_macos_list_installed_apps(&mut raw_json) };
+        let owned = OwnedVisionStr(raw_json);
+        if code != 0 {
+            return Vec::new();
+        }
+        serde_json::from_str::<Vec<InstalledAppInfo>>(&owned.into_string()).unwrap_or_default()
+    }
+
+    pub fn post_media_key(nx_key_type: i32) -> PlatformResult<()> {
+        let code = unsafe { mingor_macos_post_media_key(nx_key_type) };
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(PlatformError::Internal(format!(
+                "failed posting macOS media key ({nx_key_type})"
+            )))
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1334,6 +1567,12 @@ fn canonicalize_macos_app_name(raw: &str) -> String {
         "访达" | "finder" => "Finder".into(),
         "终端" | "terminal" => "Terminal".into(),
         "微信" | "wechat" => "WeChat".into(),
+        "网易云音乐" | "网易云" | "netease music" | "netease cloud music" | "neteasemusic" => {
+            "NeteaseMusic".into()
+        }
+        "qq音乐" | "qq music" | "qqmusic" => "QQMusic".into(),
+        "微信读书" => "微信读书".into(),
+        "反重力" | "antigravity" => "Antigravity".into(),
         "浏览器" | "谷歌浏览器" | "google chrome" | "chrome" | "chrome浏览器" => {
             "Google Chrome".into()
         }
@@ -1351,8 +1590,51 @@ fn canonicalize_macos_app_name(raw: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
+fn resolve_installed_macos_app(query: &str) -> Option<InstalledAppInfo> {
+    let q_raw = query.trim();
+    if q_raw.is_empty() {
+        return None;
+    }
+    let q_canon = canonicalize_macos_app_name(q_raw);
+    let q1 = q_raw.to_lowercase();
+    let q2 = q_canon.to_lowercase();
+    let apps = native_vision::list_installed_apps();
+
+    // Pass 1: exact match on canonical name, localized display name, or bundleId
+    if let Some(hit) = apps.iter().find(|a| {
+        let n = a.name.to_lowercase();
+        let l = a.localized_name.to_lowercase();
+        let b = a.bundle_id.to_lowercase();
+        n == q1 || l == q1 || b == q1 || n == q2 || l == q2 || b == q2
+    }) {
+        return Some(hit.clone());
+    }
+
+    // Pass 2: substring fuzzy match (handles e.g. "网易云" -> "网易云音乐", "Chrome" -> "Google Chrome")
+    apps.into_iter().find(|a| {
+        let n = a.name.to_lowercase();
+        let l = a.localized_name.to_lowercase();
+        n.contains(&q1)
+            || l.contains(&q1)
+            || n.contains(&q2)
+            || l.contains(&q2)
+            || (q1.chars().count() >= 2 && (q1.contains(&n) || (!l.is_empty() && q1.contains(&l))))
+    })
+}
+
+#[cfg(target_os = "macos")]
 impl ApplicationLauncher for MacOsPlatform {
     fn launch_app(&self, app_name: &str) -> PlatformResult<()> {
+        if let Some(matched) = resolve_installed_macos_app(app_name) {
+            let status = Command::new("/usr/bin/open")
+                .arg(&matched.path)
+                .status()
+                .map_err(|e| PlatformError::Internal(e.to_string()))?;
+            if status.success() {
+                return Ok(());
+            }
+        }
+
         let canonical = canonicalize_macos_app_name(app_name);
         let trimmed = sanitize_app_arg(&canonical)?;
         let status = Command::new("/usr/bin/open")
@@ -1367,6 +1649,10 @@ impl ApplicationLauncher for MacOsPlatform {
                 "failed to launch macOS application: {trimmed}"
             )))
         }
+    }
+
+    fn list_installed_apps(&self) -> PlatformResult<Vec<InstalledAppInfo>> {
+        Ok(native_vision::list_installed_apps())
     }
 }
 
@@ -1448,6 +1734,43 @@ impl ScreenPerceptionProvider for MacOsPlatform {
             base64_data: base64::engine::general_purpose::STANDARD.encode(bytes),
             width,
             height,
+        })
+    }
+
+    fn ocr_active_screen(&self, language: &str) -> PlatformResult<OcrScreenResult> {
+        if !native_cg::has_screen_recording_permission() {
+            return Err(PlatformError::PermissionDenied("screen_recording".into()));
+        }
+
+        let started = Instant::now();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id();
+        let img_path = std::env::temp_dir().join(format!("mingor-ocr-{pid}-{stamp}.png"));
+
+        let capture_status = Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-m", "-t", "png"])
+            .arg(&img_path)
+            .status()
+            .map_err(|e| PlatformError::Internal(format!("screencapture for OCR failed: {e}")))?;
+
+        if !capture_status.success() || !img_path.exists() {
+            let _ = fs::remove_file(&img_path);
+            return Err(PlatformError::Internal(
+                "screencapture did not produce an OCR image".into(),
+            ));
+        }
+
+        let blocks_res = native_vision::ocr_image_file(&img_path, language);
+        let _ = fs::remove_file(&img_path);
+        let blocks = blocks_res?;
+
+        Ok(OcrScreenResult {
+            blocks,
+            latency_ms: started.elapsed().as_millis() as u64,
+            engine: "macos_vision_framework".into(),
         })
     }
 }
@@ -1813,6 +2136,24 @@ mod tests {
         assert!(
             platform.unprotect_secret_bytes(&tampered).is_err(),
             "AES-256-GCM tag must reject tampered vault ciphertext"
+        );
+    }
+
+    #[test]
+    fn macos_dynamic_app_discovery_finds_system_and_localized_apps() {
+        let platform = MacOsPlatform::new();
+        let apps = platform
+            .list_installed_apps()
+            .expect("list installed macOS apps");
+        assert!(
+            !apps.is_empty(),
+            "should discover installed macOS applications"
+        );
+        assert!(
+            apps.iter()
+                .any(|a| a.name.eq_ignore_ascii_case("Safari")
+                    || a.name.eq_ignore_ascii_case("Notes")),
+            "should include standard macOS applications"
         );
     }
 }

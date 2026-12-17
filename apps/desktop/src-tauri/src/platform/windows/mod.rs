@@ -26,9 +26,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::traits::{
     AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
     DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
-    InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
-    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SecretProtectionProvider,
-    SpeechRecognizerProvider, SpeechTranscriptionResult, SystemPermissionCheck, UiTreeSnapshot,
+    InputController, InstalledAppInfo, MediaAction, MouseButton, OcrScreenResult, OcrTextBlock,
+    PermissionManager, PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor,
+    ScreenPerceptionProvider, SecretProtectionProvider, SpeechRecognizerProvider,
+    SpeechTranscriptionResult, SystemPermissionCheck, UiTreeSnapshot,
 };
 
 #[cfg(target_os = "windows")]
@@ -486,6 +487,7 @@ impl AccessibilityProvider for WindowsPlatform {
         Ok(UiTreeSnapshot {
             target_app: target.app_name.clone(),
             nodes: Vec::new(),
+            web_text_excerpt: String::new(),
         })
     }
 }
@@ -739,6 +741,91 @@ impl InputController for WindowsPlatform {
             ))
         }
     }
+
+    fn media_control(&self, action: MediaAction) -> PlatformResult<()> {
+        use native_win32::*;
+        let vk: u16 = match action {
+            MediaAction::PlayPause => 0xB3,  // VK_MEDIA_PLAY_PAUSE
+            MediaAction::Next => 0xB0,       // VK_MEDIA_NEXT_TRACK
+            MediaAction::Previous => 0xB1,   // VK_MEDIA_PREV_TRACK
+            MediaAction::VolumeUp => 0xAF,   // VK_VOLUME_UP
+            MediaAction::VolumeDown => 0xAE, // VK_VOLUME_DOWN
+            MediaAction::Mute => 0xAD,       // VK_VOLUME_MUTE
+        };
+        let inputs = [
+            Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: vk,
+                        w_scan: 0,
+                        dw_flags: 0,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            },
+            Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: vk,
+                        w_scan: 0,
+                        dw_flags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            },
+        ];
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                size_of::<Input>() as i32,
+            );
+        }
+        Ok(())
+    }
+
+    fn read_clipboard(&self) -> PlatformResult<String> {
+        let out = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| PlatformError::Internal(format!("Windows Get-Clipboard failed: {e}")))?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn write_clipboard(&self, text: &str) -> PlatformResult<()> {
+        let status = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Set-Clipboard -Value $env:MINGOR_CLIP_TEXT",
+            ])
+            .env("MINGOR_CLIP_TEXT", text)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| PlatformError::Internal(format!("Windows Set-Clipboard failed: {e}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(PlatformError::Internal(
+                "Windows Set-Clipboard returned non-zero".into(),
+            ))
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -748,7 +835,8 @@ impl ApplicationLauncher for WindowsPlatform {
         if trimmed.is_empty() || trimmed.len() > 64 || trimmed.contains([';', '&', '|', '`', '$']) {
             return Err(PlatformError::Internal("invalid application name".into()));
         }
-        let exe = match trimmed.to_lowercase().as_str() {
+        let lower = trimmed.to_lowercase();
+        let exe = match lower.as_str() {
             "calculator" | "计算器" => "calc.exe",
             "notepad" | "记事本" | "备忘录" | "notes" => "notepad.exe",
             "terminal" | "终端" => "wt.exe",
@@ -757,9 +845,71 @@ impl ApplicationLauncher for WindowsPlatform {
             "edge" | "microsoft edge" => "msedge.exe",
             _ => trimmed,
         };
+        if let Ok(apps) = self.list_installed_apps() {
+            if let Some(hit) = apps.iter().find(|a| {
+                a.name.to_lowercase() == lower
+                    || a.name.to_lowercase().contains(&lower)
+                    || (!a.localized_name.is_empty()
+                        && a.localized_name.to_lowercase().contains(&lower))
+            }) {
+                if Command::new("cmd")
+                    .args(["/C", "start", "", &hit.path])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+        }
         Command::new(exe).spawn().map(|_| ()).map_err(|e| {
             PlatformError::Internal(format!("failed to launch Windows app {exe}: {e}"))
         })
+    }
+
+    fn list_installed_apps(&self) -> PlatformResult<Vec<InstalledAppInfo>> {
+        let mut out: Vec<InstalledAppInfo> = Vec::new();
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Ok(pd) = std::env::var("ProgramData") {
+            roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+        if let Ok(ad) = std::env::var("APPDATA") {
+            roots.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+        for root in roots {
+            let mut stack = vec![root];
+            while let Some(dir) = stack.pop() {
+                if out.len() >= 200 {
+                    break;
+                }
+                let Ok(entries) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+                    {
+                        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                            let name = stem.to_string();
+                            out.push(InstalledAppInfo {
+                                localized_name: name.clone(),
+                                name,
+                                bundle_id: String::new(),
+                                path: p.to_string_lossy().into_owned(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+        Ok(out)
     }
 }
 
@@ -784,6 +934,103 @@ impl ScreenPerceptionProvider for WindowsPlatform {
         Err(PlatformError::PermissionDenied(
             "windows_screen_capture_not_enabled".into(),
         ))
+    }
+
+    fn ocr_active_screen(&self, _language: &str) -> PlatformResult<OcrScreenResult> {
+        let started = Instant::now();
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+$tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "mingor-win-ocr-" + [guid]::NewGuid().ToString("N") + ".png")
+$bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose(); $bmp.Dispose()
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+  function AwaitOp($op, $resType) {
+    $t = $asTaskGeneric.MakeGenericMethod($resType).Invoke($null, @($op))
+    $t.Wait(-1) | Out-Null
+    return $t.Result
+  }
+  $file = AwaitOp ([Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
+  $stream = AwaitOp ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+  $dec = AwaitOp ([Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $sbmp = AwaitOp ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $ocr = [Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]::TryCreateFromUserProfileLanguages()
+  $res = AwaitOp ($ocr.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
+  $items = @()
+  foreach ($line in $res.Lines) {
+    $w0 = $line.Words | Select-Object -First 1
+    $w1 = $line.Words | Select-Object -Last 1
+    if ($w0 -and $w1) {
+      $cx = (($w0.BoundingRect.X + $w1.BoundingRect.X + $w1.BoundingRect.Width) / 2.0) / [Math]::Max(1, $bounds.Width)
+      $cy = ($w0.BoundingRect.Y + $w0.BoundingRect.Height / 2.0) / [Math]::Max(1, $bounds.Height)
+      $items += @{ text = $line.Text; confidence = 0.9; nx = [Math]::Round($cx, 4); ny = [Math]::Round($cy, 4) }
+    }
+  }
+  [Console]::Out.Write(($items | Select-Object -First 140 | ConvertTo-Json -Compress))
+} finally {
+  Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+}
+"#;
+        let out = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| PlatformError::Internal(format!("Windows OCR invocation failed: {e}")))?;
+        if !out.status.success() {
+            return Err(PlatformError::Internal(format!(
+                "Windows native OCR error: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        #[derive(serde::Deserialize)]
+        struct WinOcrRow {
+            text: String,
+            confidence: f32,
+            nx: f64,
+            ny: f64,
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let trimmed = stdout.trim();
+        let rows: Vec<WinOcrRow> = if trimmed.is_empty() || trimmed == "null" {
+            Vec::new()
+        } else if trimmed.starts_with('[') {
+            serde_json::from_str(trimmed).unwrap_or_default()
+        } else {
+            serde_json::from_str::<WinOcrRow>(trimmed)
+                .map(|r| vec![r])
+                .unwrap_or_default()
+        };
+        Ok(OcrScreenResult {
+            blocks: rows
+                .into_iter()
+                .map(|r| OcrTextBlock {
+                    text: r.text,
+                    confidence: r.confidence,
+                    bounds: DisplayNormalizedCoord {
+                        display_id: "main".into(),
+                        nx: r.nx.clamp(0.0, 1.0),
+                        ny: r.ny.clamp(0.0, 1.0),
+                    },
+                })
+                .collect(),
+            latency_ms: started.elapsed().as_millis() as u64,
+            engine: "windows_media_ocr".into(),
+        })
     }
 }
 

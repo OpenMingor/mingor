@@ -139,6 +139,46 @@ pub struct UiTreeNode {
 pub struct UiTreeSnapshot {
     pub target_app: String,
     pub nodes: Vec<UiTreeNode>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub web_text_excerpt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAppInfo {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub localized_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bundle_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrTextBlock {
+    pub text: String,
+    pub confidence: f32,
+    pub bounds: DisplayNormalizedCoord,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrScreenResult {
+    pub blocks: Vec<OcrTextBlock>,
+    pub latency_ms: u64,
+    pub engine: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaAction {
+    PlayPause,
+    Next,
+    Previous,
+    VolumeUp,
+    VolumeDown,
+    Mute,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -225,11 +265,24 @@ pub trait InputController: Send + Sync {
         delta_y: i32,
     ) -> PlatformResult<()>;
     fn get_cursor_position(&self) -> PlatformResult<(f64, f64)>;
+
+    /// Sends OS-native system media / volume key commands without relying on app UI skins.
+    fn media_control(&self, action: MediaAction) -> PlatformResult<()>;
+
+    /// Reads plain text from the active OS clipboard.
+    fn read_clipboard(&self) -> PlatformResult<String>;
+
+    /// Writes plain text to the active OS clipboard for fast, accurate long-text pasting.
+    fn write_clipboard(&self, text: &str) -> PlatformResult<()>;
 }
 
 pub trait ApplicationLauncher: Send + Sync {
     /// Launches a local desktop application safely without invoking a shell interpreter.
     fn launch_app(&self, app_name: &str) -> PlatformResult<()>;
+
+    /// Dynamically discovers installed desktop applications (including localized display names)
+    /// so the agent never guesses hard-coded app names.
+    fn list_installed_apps(&self) -> PlatformResult<Vec<InstalledAppInfo>>;
 }
 
 pub trait ScreenPerceptionProvider: Send + Sync {
@@ -241,6 +294,11 @@ pub trait ScreenPerceptionProvider: Send + Sync {
     /// Must fail cleanly with `PlatformError::PermissionDenied` when OS screen capture
     /// permission is not granted.
     fn capture_active_screen(&self, max_dimension_px: u32) -> PlatformResult<CapturedScreenFrame>;
+
+    /// Runs zero-Python OS-native OCR (macOS Vision.framework / Windows.Media.Ocr) over the
+    /// active display, returning recognized text blocks with normalized (nx, ny) center coords
+    /// so even text-only LLMs can accurately perceive and click any on-screen UI control.
+    fn ocr_active_screen(&self, language: &str) -> PlatformResult<OcrScreenResult>;
 }
 
 pub trait SpeechRecognizerProvider: Send + Sync {

@@ -207,6 +207,47 @@ export function createDefaultModelRoutingConfig(): ModelRoutingConfig {
   };
 }
 
+export const AmbientHudStyleSchema = z.enum([
+  "subtitle",
+  "editorial",
+  "spotlight",
+  "toast",
+]);
+export type AmbientHudStyle = z.infer<typeof AmbientHudStyleSchema>;
+
+export const AmbientHudToneSchema = z.enum([
+  "neutral",
+  "aurora",
+  "emerald",
+  "amber",
+  "rose",
+]);
+export type AmbientHudTone = z.infer<typeof AmbientHudToneSchema>;
+
+export const AmbientHudFontScaleSchema = z.enum(["sm", "md", "lg", "xl"]);
+export type AmbientHudFontScale = z.infer<typeof AmbientHudFontScaleSchema>;
+
+export const AmbientHudPositionSchema = z.enum(["bottom", "center", "top"]);
+export type AmbientHudPosition = z.infer<typeof AmbientHudPositionSchema>;
+
+export const AmbientStageDirectiveSchema = z.object({
+  id: z.string().min(1).optional(),
+  style: AmbientHudStyleSchema.default("editorial"),
+  tone: AmbientHudToneSchema.default("neutral"),
+  fontScale: AmbientHudFontScaleSchema.default("md"),
+  position: AmbientHudPositionSchema.default("bottom"),
+  title: z.string().max(120).optional(),
+  content: z.string().min(1),
+  /** Auto-dismiss timer in ms (0 = persist until user dismisses or replies) */
+  durationMs: z.number().int().min(0).max(120_000).default(8000),
+  autoDismiss: z.boolean().default(true),
+  accentHex: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .optional(),
+});
+export type AmbientStageDirective = z.infer<typeof AmbientStageDirectiveSchema>;
+
 export const ChatMessageRoleSchema = z.enum(["system", "user", "assistant"]);
 export type ChatMessageRole = z.infer<typeof ChatMessageRoleSchema>;
 
@@ -252,6 +293,18 @@ export const ChatStreamEventSchema = z.discriminatedUnion("type", [
     toolName: z.string().min(1),
     rawMechanicalParams: z.record(z.string(), z.string()),
     summary: z.string(),
+    hardConfirm: z.boolean().default(false),
+  }),
+  z.object({
+    type: z.literal("stage_narration"),
+    turnId: z.string().min(1),
+    text: z.string().min(1),
+    tone: AmbientHudToneSchema.default("aurora"),
+  }),
+  z.object({
+    type: z.literal("stage_present"),
+    turnId: z.string().min(1),
+    presentation: AmbientStageDirectiveSchema,
   }),
   z.object({
     type: z.literal("tool_result"),

@@ -47,6 +47,12 @@ export const SecretStorageModeSchema = z.enum([
 ]);
 export type SecretStorageMode = z.infer<typeof SecretStorageModeSchema>;
 
+export const HudDisplayModeSchema = z.enum([
+  "ambient_canvas",
+  "compact_bubble",
+]);
+export type HudDisplayMode = z.infer<typeof HudDisplayModeSchema>;
+
 export const MicTriggerModeSchema = z.enum([
   "push_to_talk",
   "toggle",
@@ -133,6 +139,8 @@ export const MingorConfigSchema = z.object({
   executionMode: ExecutionModeSchema,
   actionApprovalPolicy: ActionApprovalPolicySchema.default("always_ask"),
   secretStorageMode: SecretStorageModeSchema.default("local_encrypted"),
+  hudDisplayMode: HudDisplayModeSchema.default("ambient_canvas"),
+  ambientSpeakByDefault: z.boolean().default(false),
   showActionOverlay: z.boolean().default(true),
   orbClickAction: OrbClickActionSchema.default("command_bar"),
   micTriggerMode: MicTriggerModeSchema,
@@ -199,6 +207,8 @@ export function createDefaultConfig(): MingorConfig {
     executionMode: "auto",
     actionApprovalPolicy: "always_ask",
     secretStorageMode: "local_encrypted",
+    hudDisplayMode: "ambient_canvas",
+    ambientSpeakByDefault: false,
     showActionOverlay: true,
     orbClickAction: "command_bar",
     micTriggerMode: "push_to_talk",
@@ -282,6 +292,8 @@ export const ApprovalRequestSchema = z.object({
   /** Unforgeable raw mechanical parameters rendered directly to the user */
   rawMechanicalParams: z.record(z.string(), z.string()),
   summary: z.string().min(1),
+  /** True for irreversible external actions (send email/message, delete) that still require confirmation even under auto_allow */
+  hardConfirm: z.boolean().default(false),
   createdAt: z.number().nonnegative(),
 });
 export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;

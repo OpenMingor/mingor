@@ -9,45 +9,53 @@ fn main() {
         let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
         let speech_src = manifest_dir.join("src/platform/macos/speech_bridge.m");
         let speech_obj = out_dir.join("mingor_macos_speech.o");
+        let vision_src = manifest_dir.join("src/platform/macos/vision_bridge.m");
+        let vision_obj = out_dir.join("mingor_macos_vision.o");
         let speech_lib = out_dir.join("libmingor_macos_speech.a");
 
         println!("cargo:rerun-if-changed={}", speech_src.display());
+        println!("cargo:rerun-if-changed={}", vision_src.display());
         println!(
             "cargo:rerun-if-changed={}",
             manifest_dir.join("Info.plist").display()
         );
 
-        let mut clang = Command::new("clang");
-        if let Ok(target_arch) = std::env::var("CARGO_CFG_TARGET_ARCH") {
-            let mac_arch = match target_arch.as_str() {
-                "aarch64" => Some("arm64"),
-                "x86_64" => Some("x86_64"),
-                _ => None,
-            };
-            if let Some(arch) = mac_arch {
-                clang.args(["-arch", arch]);
+        let compile_objc = |src: &PathBuf, obj: &PathBuf| {
+            let mut clang = Command::new("clang");
+            if let Ok(target_arch) = std::env::var("CARGO_CFG_TARGET_ARCH") {
+                let mac_arch = match target_arch.as_str() {
+                    "aarch64" => Some("arm64"),
+                    "x86_64" => Some("x86_64"),
+                    _ => None,
+                };
+                if let Some(arch) = mac_arch {
+                    clang.args(["-arch", arch]);
+                }
             }
-        }
-        clang
-            .arg("-c")
-            .arg("-fobjc-arc")
-            .arg("-O2")
-            .arg(&speech_src)
-            .arg("-o")
-            .arg(&speech_obj);
+            let status = clang
+                .arg("-c")
+                .arg("-fobjc-arc")
+                .arg("-O2")
+                .arg(src)
+                .arg("-o")
+                .arg(obj)
+                .status()
+                .expect("Failed to invoke clang for macOS Objective-C bridge");
+            assert!(
+                status.success(),
+                "clang failed compiling {} with status {status}",
+                src.display()
+            );
+        };
 
-        let clang_status = clang
-            .status()
-            .expect("Failed to invoke clang for macOS Speech.framework bridge");
-        assert!(
-            clang_status.success(),
-            "clang failed compiling speech_bridge.m with status {clang_status}"
-        );
+        compile_objc(&speech_src, &speech_obj);
+        compile_objc(&vision_src, &vision_obj);
 
         let ar_status = Command::new("ar")
             .args(["rcs"])
             .arg(&speech_lib)
             .arg(&speech_obj)
+            .arg(&vision_obj)
             .status()
             .expect("Failed to archive libmingor_macos_speech.a");
         assert!(
@@ -62,7 +70,9 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=Speech");
+        println!("cargo:rustc-link-lib=framework=Vision");
         println!("cargo:rustc-link-lib=dylib=objc");
 
         // Embed Info.plist directly into the debug/dev binary so macOS TCC reads

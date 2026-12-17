@@ -7,7 +7,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::config::MingorConfig;
 use crate::platform::traits::{
-    DesktopPlatform, DisplayNormalizedCoord, ExternalWindowRef, MouseButton, PlatformError,
+    DesktopPlatform, DisplayNormalizedCoord, ExternalWindowRef, MediaAction, MouseButton,
+    PlatformError,
 };
 use crate::security::kill_switch::KillSwitch;
 
@@ -47,6 +48,14 @@ pub struct HostDesktopActionRequest {
     pub max_depth: Option<u8>,
     #[serde(default)]
     pub max_dimension_px: Option<u32>,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub media_action: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -485,7 +494,7 @@ pub fn execute_host_action(
 
             match ctx
                 .platform
-                .get_window_ui_tree(&target, req.max_depth.unwrap_or(5))
+                .get_window_ui_tree(&target, req.max_depth.unwrap_or(14))
             {
                 Ok(tree) => {
                     emit_overlay(
@@ -515,7 +524,7 @@ pub fn execute_host_action(
                         },
                         tree.nodes.len()
                     )];
-                    for (i, n) in tree.nodes.iter().take(80).enumerate() {
+                    for (i, n) in tree.nodes.iter().take(120).enumerate() {
                         lines.push(format!(
                             "[{}] {} \"{}\" ({:.3}, {:.3})",
                             i + 1,
@@ -525,10 +534,209 @@ pub fn execute_host_action(
                             n.bounds.ny
                         ));
                     }
+                    if !tree.web_text_excerpt.trim().is_empty() {
+                        lines.push("--- WEB PAGE TEXT EXCERPT ---".into());
+                        lines.push(tree.web_text_excerpt);
+                    }
                     HostDesktopActionResponse::ok_text(lines.join("\n"))
                 }
                 Err(e) => format_platform_err(e),
             }
+        }
+        "list_apps" => match ctx.platform.list_installed_apps() {
+            Ok(apps) => {
+                let filter = req.query.as_deref().unwrap_or("").trim().to_lowercase();
+                let mut lines: Vec<String> = Vec::new();
+                for app in apps {
+                    let match_ok = filter.is_empty()
+                        || app.name.to_lowercase().contains(&filter)
+                        || app.localized_name.to_lowercase().contains(&filter)
+                        || app.bundle_id.to_lowercase().contains(&filter);
+                    if match_ok {
+                        if !app.localized_name.is_empty()
+                            && !app.localized_name.eq_ignore_ascii_case(&app.name)
+                        {
+                            lines.push(format!("{} ({})", app.name, app.localized_name));
+                        } else {
+                            lines.push(app.name);
+                        }
+                        if lines.len() >= 100 {
+                            break;
+                        }
+                    }
+                }
+                HostDesktopActionResponse::ok_text(if lines.is_empty() {
+                    "No matching installed applications found.".into()
+                } else {
+                    lines.join("\n")
+                })
+            }
+            Err(e) => format_platform_err(e),
+        },
+        "ocr_screen" => {
+            if ctx.platform.is_privacy_locked(&blacklist).unwrap_or(false) {
+                return HostDesktopActionResponse::err_text(
+                    "privacy_locked",
+                    "Privacy blacklist app is active; screen OCR blocked.",
+                );
+            }
+            let lang = req
+                .language
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("zh-Hans");
+            match ctx.platform.ocr_active_screen(lang) {
+                Ok(res) => {
+                    emit_overlay(
+                        ctx,
+                        ActionOverlayEvent {
+                            id: next_overlay_id("ocr"),
+                            kind: "inspect".into(),
+                            nx: None,
+                            ny: None,
+                            label: "Screen OCR".into(),
+                            detail: Some(format!(
+                                "{} blocks · {}ms",
+                                res.blocks.len(),
+                                res.latency_ms
+                            )),
+                            button: None,
+                            count: None,
+                            delta_x: None,
+                            delta_y: None,
+                            duration_ms: 1100,
+                            timestamp: now_unix_ms(),
+                        },
+                    );
+                    let filter = req.query.as_deref().unwrap_or("").trim().to_lowercase();
+                    let mut lines = vec![format!(
+                        "OCR Engine: {} ({} blocks in {}ms). Format: \"text\" (nx, ny)",
+                        res.engine,
+                        res.blocks.len(),
+                        res.latency_ms
+                    )];
+                    for b in res.blocks {
+                        if !filter.is_empty() && !b.text.to_lowercase().contains(&filter) {
+                            continue;
+                        }
+                        lines.push(format!(
+                            "\"{}\" ({:.3}, {:.3})",
+                            b.text, b.bounds.nx, b.bounds.ny
+                        ));
+                    }
+                    HostDesktopActionResponse::ok_text(lines.join("\n"))
+                }
+                Err(e) => format_platform_err(e),
+            }
+        }
+        "media_control" => {
+            if ctx.kill_switch.is_locked() {
+                return HostDesktopActionResponse::err_text(
+                    "kill_switch",
+                    PlatformError::KillSwitchEngaged.to_string(),
+                );
+            }
+            let raw_cmd = req
+                .media_action
+                .as_deref()
+                .or(req.key.as_deref())
+                .unwrap_or("play_pause")
+                .trim()
+                .to_lowercase();
+            let parsed = match raw_cmd.as_str() {
+                "play" | "pause" | "play_pause" | "toggle" => MediaAction::PlayPause,
+                "next" | "next_track" | "skip" => MediaAction::Next,
+                "previous" | "prev" | "prev_track" => MediaAction::Previous,
+                "volume_up" | "vol_up" => MediaAction::VolumeUp,
+                "volume_down" | "vol_down" => MediaAction::VolumeDown,
+                "mute" => MediaAction::Mute,
+                other => {
+                    return HostDesktopActionResponse::err_text(
+                        "invalid_params",
+                        format!("Unsupported media_action: {other}"),
+                    );
+                }
+            };
+            match ctx.platform.media_control(parsed) {
+                Ok(()) => {
+                    let label = match parsed {
+                        MediaAction::PlayPause => "⏯ Play / Pause",
+                        MediaAction::Next => "⏭ Next Track",
+                        MediaAction::Previous => "⏮ Previous Track",
+                        MediaAction::VolumeUp => "🔊 Volume Up",
+                        MediaAction::VolumeDown => "🔉 Volume Down",
+                        MediaAction::Mute => "🔇 Mute",
+                    };
+                    emit_overlay(
+                        ctx,
+                        ActionOverlayEvent {
+                            id: next_overlay_id("media"),
+                            kind: "hotkey".into(),
+                            nx: None,
+                            ny: None,
+                            label: label.into(),
+                            detail: None,
+                            button: None,
+                            count: None,
+                            delta_x: None,
+                            delta_y: None,
+                            duration_ms: 1200,
+                            timestamp: now_unix_ms(),
+                        },
+                    );
+                    HostDesktopActionResponse::ok_text(format!("Executed media control: {raw_cmd}"))
+                }
+                Err(e) => format_platform_err(e),
+            }
+        }
+        "clipboard_read" => {
+            if ctx.platform.is_privacy_locked(&blacklist).unwrap_or(false) {
+                return HostDesktopActionResponse::err_text(
+                    "privacy_locked",
+                    "Privacy blacklist app is active; clipboard read blocked.",
+                );
+            }
+            match ctx.platform.read_clipboard() {
+                Ok(text) => {
+                    HostDesktopActionResponse::ok_text(text.chars().take(8000).collect::<String>())
+                }
+                Err(e) => format_platform_err(e),
+            }
+        }
+        "clipboard_write" => {
+            if ctx.kill_switch.is_locked() {
+                return HostDesktopActionResponse::err_text(
+                    "kill_switch",
+                    PlatformError::KillSwitchEngaged.to_string(),
+                );
+            }
+            if ctx.platform.is_privacy_locked(&blacklist).unwrap_or(false) {
+                return HostDesktopActionResponse::err_text(
+                    "privacy_locked",
+                    "Privacy blacklist app is active; clipboard write blocked.",
+                );
+            }
+            let text = req.text.unwrap_or_default();
+            match ctx.platform.write_clipboard(&text) {
+                Ok(()) => HostDesktopActionResponse::ok_text(format!(
+                    "Copied {} characters to clipboard.",
+                    text.chars().count()
+                )),
+                Err(e) => format_platform_err(e),
+            }
+        }
+        "wait" => {
+            if ctx.kill_switch.is_locked() {
+                return HostDesktopActionResponse::err_text(
+                    "kill_switch",
+                    PlatformError::KillSwitchEngaged.to_string(),
+                );
+            }
+            let ms = req.duration_ms.unwrap_or(800).clamp(100, 5000);
+            if ctx.platform.platform_name() != "mock" {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            HostDesktopActionResponse::ok_text(format!("Waited {ms}ms for UI to settle."))
         }
         "focus_app" => {
             if ctx.kill_switch.is_locked() {
@@ -1114,6 +1322,16 @@ mod tests {
         );
         assert!(!priv_res.ok);
         assert_eq!(priv_res.error_code.as_deref(), Some("privacy_locked"));
+
+        let ocr_blocked = execute_host_action(
+            &locked_ctx,
+            HostDesktopActionRequest {
+                action: "ocr_screen".into(),
+                ..Default::default()
+            },
+        );
+        assert!(!ocr_blocked.ok);
+        assert_eq!(ocr_blocked.error_code.as_deref(), Some("privacy_locked"));
 
         let shot_blocked = execute_host_action(
             &locked_ctx,
