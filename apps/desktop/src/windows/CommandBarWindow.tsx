@@ -10,15 +10,18 @@ import {
 import { BrandWispMark, CloseIcon, MicIcon, SearchIcon } from "../components/Icons";
 import { getMessages } from "../i18n";
 import {
+  getActiveTargetApp,
   hideDesktopWindow,
   listenConfigUpdated,
   listenOrbState,
+  listenTargetApp,
   loadAppConfig,
   runAutonomousAgent,
   steerAutonomousAgent,
   submitUserTurn,
   subscribeAsync,
   triggerVoiceFromUi,
+  type ActiveTargetAppInfo,
 } from "../bridge";
 
 async function fileToAttachment(
@@ -56,6 +59,7 @@ export function CommandBarWindow(): React.ReactElement {
   );
   const [autonomousMode, setAutonomousMode] = useState(false);
   const [agentOrbState, setAgentOrbState] = useState<OrbState>("idle");
+  const [targetApp, setTargetApp] = useState<ActiveTargetAppInfo | null>(null);
   const [sending, setSending] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -68,9 +72,13 @@ export function CommandBarWindow(): React.ReactElement {
   useEffect(() => {
     inputRef.current?.focus();
     void loadAppConfig().then(setConfig).catch(() => {});
+    void getActiveTargetApp().then(setTargetApp).catch(() => {});
     const unlistenCfg = subscribeAsync(() => listenConfigUpdated(setConfig));
     const unlistenState = subscribeAsync(() =>
       listenOrbState((st) => setAgentOrbState(st)),
+    );
+    const unlistenTarget = subscribeAsync(() =>
+      listenTargetApp((info) => setTargetApp(info)),
     );
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -79,6 +87,7 @@ export function CommandBarWindow(): React.ReactElement {
     };
     const onFocus = () => {
       inputRef.current?.focus();
+      void getActiveTargetApp().then(setTargetApp).catch(() => {});
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("focus", onFocus);
@@ -87,6 +96,7 @@ export function CommandBarWindow(): React.ReactElement {
       window.removeEventListener("focus", onFocus);
       unlistenCfg();
       unlistenState();
+      unlistenTarget();
     };
   }, []);
 
@@ -191,7 +201,7 @@ export function CommandBarWindow(): React.ReactElement {
         <textarea
           ref={inputRef}
           className="cmd-textarea"
-          rows={3}
+          rows={2}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => void handlePaste(e)}
@@ -251,23 +261,40 @@ export function CommandBarWindow(): React.ReactElement {
 
       <div className="command-bar-footer">
         <div className="cmd-mode-pills">
-          {(
-            [
-              ["default", msg.commandBar.defaultMode],
-              ["auto", "/auto"],
-              ["host_native", "/host"],
-              ["virtual_stage", "/virtual"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={`mini-btn mono ${overrideMode === id ? "active" : ""}`}
-              onClick={() => setOverrideMode(id)}
+          {targetApp?.privacyLocked ? (
+            <span className="cmd-target-chip locked">
+              🔒 {msg.commandBar.targetLocked}
+            </span>
+          ) : targetApp?.appName ? (
+            <span
+              className="cmd-target-chip"
+              title={targetApp.windowTitle || targetApp.appName}
             >
-              {label}
-            </button>
-          ))}
+              → {targetApp.appName}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className={`mini-btn mono ${overrideMode !== "default" ? "active" : ""}`}
+            onClick={() => {
+              const order: Array<ExecutionMode | "default"> = [
+                "default",
+                "host_native",
+                "virtual_stage",
+              ];
+              const next =
+                order[(order.indexOf(overrideMode) + 1) % order.length] ??
+                "default";
+              setOverrideMode(next);
+            }}
+            title={msg.commandBar.cycleModeHint}
+          >
+            {overrideMode === "default"
+              ? msg.commandBar.modeAuto
+              : overrideMode === "host_native"
+                ? msg.commandBar.modeHost
+                : msg.commandBar.modeVirtual}
+          </button>
           <button
             type="button"
             className={`mini-btn ${autonomousMode ? "active" : ""}`}

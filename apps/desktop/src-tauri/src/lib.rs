@@ -31,7 +31,7 @@ use security::kill_switch::KillSwitch;
 use security::session_token::generate_session_token;
 use sidecar::SidecarManager;
 
-const ORB_POPOVER_EXTRA_H: f64 = 204.0;
+const ORB_POPOVER_EXTRA_H: f64 = 236.0;
 
 fn compute_orb_compact_dims(orb_size_px: u32) -> (f64, f64) {
     let clamped = (orb_size_px as f64).clamp(44.0, 128.0);
@@ -390,6 +390,69 @@ fn collect_desktop_context_and_optional_screen(
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveTargetAppInfo {
+    pub app_name: String,
+    pub window_title: String,
+    pub privacy_locked: bool,
+}
+
+fn resolve_active_target_info(state: &AppRuntimeState) -> ActiveTargetAppInfo {
+    capture_external_focus_now(&*state.platform);
+    let blacklist = state
+        .config
+        .read()
+        .map(|c| c.privacy_blacklist_apps.clone())
+        .unwrap_or_default();
+    if state
+        .platform
+        .is_privacy_locked(&blacklist)
+        .unwrap_or(false)
+    {
+        return ActiveTargetAppInfo {
+            app_name: String::new(),
+            window_title: String::new(),
+            privacy_locked: true,
+        };
+    }
+
+    if let Ok(last) = state.platform.get_last_external_target() {
+        let win = DesktopWindowInfo {
+            app_name: last.app_name.clone(),
+            app_id: last.app_id.clone(),
+            window_title: last.window_title.clone(),
+            pid: if last.pid > 0 { Some(last.pid) } else { None },
+        };
+        if !is_window_blacklisted(&win, &blacklist) && !last.app_name.is_empty() {
+            return ActiveTargetAppInfo {
+                app_name: last.app_name,
+                window_title: last.window_title,
+                privacy_locked: false,
+            };
+        }
+    }
+
+    if let Ok(wins) = state.platform.list_visible_windows(6) {
+        if let Some(first) = wins
+            .into_iter()
+            .find(|w| !w.app_name.is_empty() && !is_window_blacklisted(w, &blacklist))
+        {
+            return ActiveTargetAppInfo {
+                app_name: first.app_name,
+                window_title: first.window_title,
+                privacy_locked: false,
+            };
+        }
+    }
+
+    ActiveTargetAppInfo {
+        app_name: String::new(),
+        window_title: String::new(),
+        privacy_locked: false,
+    }
+}
+
 fn toggle_window_visibility(app: &AppHandle, label: &str) -> Result<bool, String> {
     let win = app
         .get_webview_window(label)
@@ -401,7 +464,8 @@ fn toggle_window_visibility(app: &AppHandle, label: &str) -> Result<bool, String
     } else {
         if label == "command-bar" {
             let state = app.state::<AppRuntimeState>();
-            capture_external_focus_now(&*state.platform);
+            let target_info = resolve_active_target_info(&state);
+            let _ = app.emit("mingor://target-app", &target_info);
             let _ = app.emit("mingor://cancel-voice", ());
         }
         let _ = win.center();
@@ -409,6 +473,22 @@ fn toggle_window_visibility(app: &AppHandle, label: &str) -> Result<bool, String
         let _ = win.set_focus();
         Ok(true)
     }
+}
+
+#[tauri::command]
+fn get_active_target_app(state: State<'_, AppRuntimeState>) -> ActiveTargetAppInfo {
+    resolve_active_target_info(&state)
+}
+
+#[tauri::command]
+fn open_settings_tab(app: AppHandle, tab: String) -> Result<(), String> {
+    let win = app
+        .get_webview_window("settings")
+        .ok_or_else(|| "Settings window not found".to_string())?;
+    win.show().map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
+    let _ = app.emit("mingor://settings-tab", tab);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1918,6 +1998,8 @@ pub fn run() {
             preview_action_overlay,
             sync_orb_window_layout,
             open_window,
+            open_settings_tab,
+            get_active_target_app,
             hide_window,
             toggle_command_bar,
             trigger_voice_from_ui,

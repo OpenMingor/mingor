@@ -48,6 +48,7 @@ import {
   getSystemPermissions,
   listConfiguredProviders,
   listSkills,
+  listenSettingsTab,
   loadAppConfig,
   openDesktopWindow,
   openPermissionSettings,
@@ -55,6 +56,7 @@ import {
   replaySkill,
   saveAppConfig,
   saveProviderSecret,
+  subscribeAsync,
   testProviderConnection,
   type ConnectionTestResponse,
   type ModelListResponse,
@@ -176,9 +178,24 @@ export function SettingsWindow(): React.ReactElement {
     const onWindowFocus = () => {
       void refreshPermissions();
     };
+    const unlistenTab = subscribeAsync(() =>
+      listenSettingsTab((targetTab) => {
+        if (
+          targetTab === "overview" ||
+          targetTab === "models" ||
+          targetTab === "execution" ||
+          targetTab === "companion" ||
+          targetTab === "mcp_skills" ||
+          targetTab === "security"
+        ) {
+          setTab(targetTab);
+        }
+      }),
+    );
     window.addEventListener("focus", onWindowFocus);
     return () => {
       window.removeEventListener("focus", onWindowFocus);
+      unlistenTab();
     };
   }, []);
 

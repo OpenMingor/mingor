@@ -226,11 +226,19 @@ export interface UiMessages {
     expandTrace: string;
     collapseTrace: string;
     quickReply: string;
+    inlineReplyPlaceholder: string;
+    fixOpenModels: string;
+    fixOpenSecurity: string;
   };
   commandBar: {
     placeholder: string;
     steerPlaceholder: string;
     defaultMode: string;
+    modeAuto: string;
+    modeHost: string;
+    modeVirtual: string;
+    cycleModeHint: string;
+    targetLocked: string;
     multiStep: string;
     singleStep: string;
     send: string;
@@ -480,11 +488,19 @@ const ZH_CN: UiMessages = {
     expandTrace: "展开完整过程",
     collapseTrace: "收起为单行",
     quickReply: "继续回复",
+    inlineReplyPlaceholder: "直接追问或回复，回车发送...",
+    fixOpenModels: "打开模型与密钥设置 →",
+    fixOpenSecurity: "打开安全与权限授权 →",
   },
   commandBar: {
     placeholder: "输入指令或直接粘贴截图...（回车发送，Shift+回车换行）",
     steerPlaceholder: "任务执行中 — 输入可实时插话转向，或输入「停下」立即中止...",
     defaultMode: "默认",
+    modeAuto: "自动模式",
+    modeHost: "仅本机",
+    modeVirtual: "仅小窗",
+    cycleModeHint: "点击切换本轮执行范围（也支持 /host、/virtual）",
+    targetLocked: "隐私保护中",
     multiStep: "✓ 强制多步",
     singleStep: "⚡ 智能执行",
     send: "发送 ↵",
@@ -734,11 +750,19 @@ const EN_US: UiMessages = {
     expandTrace: "Expand trace",
     collapseTrace: "Collapse",
     quickReply: "Reply",
+    inlineReplyPlaceholder: "Reply or follow up... (Enter)",
+    fixOpenModels: "Open Model & Key Settings →",
+    fixOpenSecurity: "Open Permissions Settings →",
   },
   commandBar: {
     placeholder: "Ask Mingor or paste a screenshot... (Enter to send)",
     steerPlaceholder: "Task running — type to steer live or say 'stop' to abort...",
     defaultMode: "Default",
+    modeAuto: "Auto",
+    modeHost: "Host Only",
+    modeVirtual: "Virtual PiP",
+    cycleModeHint: "Click to cycle execution scope (/host, /virtual)",
+    targetLocked: "Privacy Locked",
     multiStep: "✓ Force Multi-Step",
     singleStep: "⚡ Smart Auto",
     send: "Send ↵",
@@ -988,11 +1012,19 @@ const JA_JP: UiMessages = {
     expandTrace: "詳細を展開",
     collapseTrace: "1行に折りたたむ",
     quickReply: "続けて指示",
+    inlineReplyPlaceholder: "続けて返信・質問... (Enter)",
+    fixOpenModels: "モデル・キー設定を開く →",
+    fixOpenSecurity: "権限設定を開く →",
   },
   commandBar: {
     placeholder: "指示を入力または画像を貼り付け... (Enter で送信)",
     steerPlaceholder: "実行中 — 入力して即座に軌道修正、または「止めて」で中断...",
     defaultMode: "標準",
+    modeAuto: "自動",
+    modeHost: "ローカルのみ",
+    modeVirtual: "仮想 PiP",
+    cycleModeHint: "クリックで実行範囲を切替 (/host, /virtual)",
+    targetLocked: "プライバシー保護",
     multiStep: "✓ マルチ手順",
     singleStep: "⚡ スマート実行",
     send: "送信 ↵",

@@ -38,6 +38,7 @@ import {
   listenVoiceHotkey,
   loadAppConfig,
   openDesktopWindow,
+  openSettingsTab,
   resolveToolApproval,
   saveAppConfig,
   steerAutonomousAgent,
@@ -51,6 +52,7 @@ import {
   RealtimeMicCapture,
   StreamingSpeechPlayer,
 } from "../voice/voiceEngine";
+import { playMicStartCue, playMicStopCue } from "../voice/soundCues";
 
 const STATE_LABELS: Record<OrbState, string> = {
   idle: "IDLE",
@@ -136,6 +138,10 @@ export function OrbWindow(): React.ReactElement {
   const [processLine, setProcessLine] = useState<string>("");
   const [traceLines, setTraceLines] = useState<string[]>([]);
   const [traceExpanded, setTraceExpanded] = useState(false);
+  const [inlineReply, setInlineReply] = useState("");
+  const [micBands, setMicBands] = useState<[number, number, number]>([
+    0.2, 0.2, 0.2,
+  ]);
   const [dockHovered, setDockHovered] = useState(false);
   const [idleAsleep, setIdleAsleep] = useState(false);
   const [popoverPlacement, setPopoverPlacement] = useState<"above" | "below">(
@@ -201,6 +207,7 @@ export function OrbWindow(): React.ReactElement {
   const activeAutoStopRef = useRef<boolean>(true);
   const singleClickTimerRef = useRef<number | null>(null);
   const lastSpokenPromptRef = useRef<string>("");
+  const lastBandUiSyncRef = useRef<number>(0);
 
   const hasExpandedOverlay =
     Boolean(pendingApproval) ||
@@ -310,6 +317,7 @@ export function OrbWindow(): React.ReactElement {
       setProcessLine(
         `🎤 ${busyNow ? t.steeringListeningHint : t.listeningHint}`,
       );
+      playMicStartCue(cfg.outputMode === "silent_hud");
 
       await mic.start(
         cfg.voiceEngine,
@@ -322,6 +330,9 @@ export function OrbWindow(): React.ReactElement {
           );
         },
         onInterimTranscript: (interim) => {
+          if (interim.includes("识别中") || interim.includes("转写中")) {
+            playMicStopCue(configRef.current.outputMode === "silent_hud");
+          }
           setProcessLine(`🎤 ${interim}`);
         },
         onFinalTranscript: (finalText) => {
@@ -870,6 +881,14 @@ export function OrbWindow(): React.ReactElement {
         );
         amp = Math.max(0.14, sample.amplitude);
         bands = sample.bands;
+        if (ts - lastBandUiSyncRef.current >= 75) {
+          lastBandUiSyncRef.current = ts;
+          setMicBands([
+            Math.max(0.18, Math.min(1, sample.bands[0] * 1.35 + 0.16)),
+            Math.max(0.2, Math.min(1, sample.bands[1] * 1.5 + 0.18)),
+            Math.max(0.18, Math.min(1, sample.bands[2] * 1.35 + 0.16)),
+          ]);
+        }
       } else if (tts?.isSpeaking()) {
         amp = 0.34 + 0.24 * Math.abs(Math.sin(ts * 0.011));
         bands = [amp, amp * 0.85, amp * 0.6];
@@ -983,12 +1002,84 @@ export function OrbWindow(): React.ReactElement {
     setConfig(updated);
   };
 
-  const handleApprovalDecision = async (approved: boolean) => {
+  const handleApprovalDecision = useCallback(
+    async (approved: boolean) => {
+      if (!pendingApproval) return;
+      const actionId = pendingApproval.actionId;
+      setPendingApproval(null);
+      await resolveToolApproval(actionId, approved);
+    },
+    [pendingApproval],
+  );
+
+  // Support instant keyboard Enter (Approve) / Esc (Deny) on yellow approval prompts
+  useEffect(() => {
     if (!pendingApproval) return;
-    const actionId = pendingApproval.actionId;
-    setPendingApproval(null);
-    await resolveToolApproval(actionId, approved);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void handleApprovalDecision(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        void handleApprovalDecision(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pendingApproval, handleApprovalDecision]);
+
+  const handleInlineReplySend = () => {
+    const trimmed = inlineReply.trim();
+    if (!trimmed) return;
+    setInlineReply("");
+    lastTurnChannelRef.current = "text";
+    lastSpokenPromptRef.current = "";
+    const turnPayload = {
+      turnId: `inline-${Date.now()}`,
+      inputChannel: "text" as const,
+      text: trimmed,
+      attachments: [],
+      timestamp: Date.now(),
+    };
+    setShowHud(false);
+    setTraceExpanded(false);
+    setOrbState("thinking");
+    setProcessLine(msgRef.current.orb.thinkingLabel);
+    void submitUserTurn(turnPayload, []).catch((err) => {
+      isTaskBusyRef.current = false;
+      setOrbState("idle");
+      setProcessLine("");
+      setHudMeta("ERROR");
+      setHudText(err instanceof Error ? err.message : String(err));
+      setShowHud(true);
+    });
   };
+
+  const quickFixCta: { label: string; tab: "models" | "security" } | null =
+    useMemo(() => {
+      const text = `${hudMeta} ${hudText}`.toLowerCase();
+      if (
+        hudMeta === "ERROR" ||
+        text.includes("401") ||
+        text.includes("authentication") ||
+        text.includes("api key") ||
+        text.includes("钥匙串") ||
+        text.includes("0-key") ||
+        text.includes("sidecar")
+      ) {
+        return { label: msg.orb.fixOpenModels, tab: "models" };
+      }
+      if (
+        text.includes("辅助功能") ||
+        text.includes("屏幕录制") ||
+        text.includes("语音识别") ||
+        text.includes("麦克风") ||
+        text.includes("permission")
+      ) {
+        return { label: msg.orb.fixOpenSecurity, tab: "security" };
+      }
+      return null;
+    }, [hudMeta, hudText, msg.orb.fixOpenModels, msg.orb.fixOpenSecurity]);
 
   const handleCompanionPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -1110,14 +1201,14 @@ export function OrbWindow(): React.ReactElement {
               className="approval-btn deny"
               onClick={() => void handleApprovalDecision(false)}
             >
-              {msg.orb.deny}
+              {msg.orb.deny} <span className="btn-kbd-hint">Esc</span>
             </button>
             <button
               type="button"
               className="approval-btn approve"
               onClick={() => void handleApprovalDecision(true)}
             >
-              {msg.orb.approve}
+              {msg.orb.approve} <span className="btn-kbd-hint">↵</span>
             </button>
           </div>
         </div>
@@ -1133,7 +1224,15 @@ export function OrbWindow(): React.ReactElement {
             }}
             title={isListening ? msg.orb.listeningHint : msg.orb.expandTrace}
           >
-            <span className="ticker-pulse-dot" />
+            {isListening ? (
+              <span className="ticker-eq-bars" aria-hidden="true">
+                <span style={{ transform: `scaleY(${micBands[0]})` }} />
+                <span style={{ transform: `scaleY(${micBands[1]})` }} />
+                <span style={{ transform: `scaleY(${micBands[2]})` }} />
+              </span>
+            ) : (
+              <span className="ticker-pulse-dot" />
+            )}
             <span className="ticker-line-text">{processLine}</span>
             {!isListening && traceLines.length > 1 && (
               <span className="ticker-step-count">{traceLines.length}</span>
@@ -1268,6 +1367,44 @@ export function OrbWindow(): React.ReactElement {
             </div>
           )}
           <div className="floating-hud-body">{hudText || "..."}</div>
+          {quickFixCta && (
+            <div className="hud-fix-row">
+              <button
+                type="button"
+                className="hud-fix-cta"
+                onClick={() => void openSettingsTab(quickFixCta.tab)}
+              >
+                {quickFixCta.label}
+              </button>
+            </div>
+          )}
+          <div className="hud-inline-reply">
+            <input
+              type="text"
+              className="hud-inline-input"
+              value={inlineReply}
+              onChange={(e) => setInlineReply(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  handleInlineReplySend();
+                }
+              }}
+              placeholder={msg.orb.inlineReplyPlaceholder}
+            />
+            <button
+              type="button"
+              className="hud-inline-mic"
+              onClick={() => void startVoiceListening("click")}
+              title={msg.orb.dockMicStart}
+            >
+              <MicIcon size={12} />
+            </button>
+          </div>
         </div>
       )}
     </>

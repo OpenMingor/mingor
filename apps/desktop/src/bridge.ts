@@ -486,6 +486,42 @@ export async function listenStartVoice(
   return listen("mingor://start-voice", () => cb());
 }
 
+export interface ActiveTargetAppInfo {
+  appName: string;
+  windowTitle: string;
+  privacyLocked: boolean;
+}
+
+export async function getActiveTargetApp(): Promise<ActiveTargetAppInfo> {
+  if (!isTauriRuntime()) {
+    return { appName: "Notes", windowTitle: "Draft", privacyLocked: false };
+  }
+  return invoke<ActiveTargetAppInfo>("get_active_target_app");
+}
+
+export async function listenTargetApp(
+  cb: (info: ActiveTargetAppInfo) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<ActiveTargetAppInfo>("mingor://target-app", (e) =>
+    cb(e.payload),
+  );
+}
+
+export async function openSettingsTab(
+  tab: "overview" | "models" | "execution" | "companion" | "mcp_skills" | "security",
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("open_settings_tab", { tab });
+}
+
+export async function listenSettingsTab(
+  cb: (tab: string) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string>("mingor://settings-tab", (e) => cb(e.payload));
+}
+
 export async function triggerVoiceFromUi(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("trigger_voice_from_ui");
