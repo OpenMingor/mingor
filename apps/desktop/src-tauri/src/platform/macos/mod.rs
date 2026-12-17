@@ -31,12 +31,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
 use super::traits::{
-    AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
-    DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
-    InputController, InstalledAppInfo, MediaAction, MouseButton, OcrScreenResult, OcrTextBlock,
-    PermissionManager, PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor,
-    ScreenPerceptionProvider, SecretProtectionProvider, SpeechRecognizerProvider,
-    SpeechTranscriptionResult, SystemPermissionCheck, UiTreeNode, UiTreeSnapshot,
+    select_display_for_rect, validate_http_url, AccessibilityProvider, ApplicationLauncher,
+    CapturedScreenFrame, DesktopPlatform, DesktopWindowInfo, DisplayBoundsInfo,
+    DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo, InputController,
+    InstalledAppInfo, MediaAction, MouseButton, OcrScreenResult, OcrTextBlock, PermissionManager,
+    PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor, ScreenPerceptionProvider,
+    SecretProtectionProvider, SpeechRecognizerProvider, SpeechTranscriptionResult,
+    SystemPermissionCheck, UiTreeNode, UiTreeSnapshot,
 };
 
 #[cfg(target_os = "macos")]
@@ -51,6 +52,7 @@ mod native_cg {
     pub const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
 
     pub const K_CG_HID_EVENT_TAP: u32 = 0;
+    pub const K_CG_EVENT_SOURCE_STATE_PRIVATE: i32 = -1;
     pub const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
     pub const K_CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
     pub const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
@@ -145,7 +147,13 @@ mod native_cg {
         pub fn CGRequestScreenCaptureAccess() -> bool;
         pub fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
         pub fn CGMainDisplayID() -> u32;
+        pub fn CGGetActiveDisplayList(
+            max_displays: u32,
+            active_displays: *mut u32,
+            display_count: *mut u32,
+        ) -> i32;
         pub fn CGDisplayBounds(display: u32) -> CGRect;
+        pub fn CGEventSourceCreate(state_id: i32) -> *const c_void;
         pub fn CGEventCreate(source: *const c_void) -> *const c_void;
         pub fn CGEventGetLocation(event: *const c_void) -> CGPoint;
         pub fn CGEventCreateMouseEvent(
@@ -411,6 +419,167 @@ mod native_cg {
             let id = CGMainDisplayID();
             CGDisplayBounds(id)
         }
+    }
+
+    pub fn create_private_event_source() -> Option<OwnedCf> {
+        OwnedCf::from_raw(unsafe { CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE) })
+    }
+
+    pub fn list_active_displays() -> Vec<(u32, usize, super::DisplayBoundsInfo)> {
+        let main_id = unsafe { CGMainDisplayID() };
+        let mut ids = [0u32; 16];
+        let mut count: u32 = 0;
+        let err = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+        let valid_count = if err == 0 && count > 0 {
+            (count as usize).min(ids.len())
+        } else {
+            0
+        };
+        if valid_count == 0 {
+            let b = unsafe { CGDisplayBounds(main_id) };
+            return vec![(
+                main_id,
+                1,
+                super::DisplayBoundsInfo {
+                    display_id: "main".into(),
+                    origin_x: b.origin.x,
+                    origin_y: b.origin.y,
+                    width: b.size.width.max(1.0),
+                    height: b.size.height.max(1.0),
+                    is_main: true,
+                },
+            )];
+        }
+        let mut out = Vec::with_capacity(valid_count);
+        for (idx, &cg_id) in ids[..valid_count].iter().enumerate() {
+            let b = unsafe { CGDisplayBounds(cg_id) };
+            let is_main = cg_id == main_id;
+            out.push((
+                cg_id,
+                idx + 1,
+                super::DisplayBoundsInfo {
+                    display_id: if is_main {
+                        "main".into()
+                    } else {
+                        format!("display:{cg_id}")
+                    },
+                    origin_x: b.origin.x,
+                    origin_y: b.origin.y,
+                    width: b.size.width.max(1.0),
+                    height: b.size.height.max(1.0),
+                    is_main,
+                },
+            ));
+        }
+        out
+    }
+
+    pub fn resolve_display_by_id(display_id: &str) -> (u32, usize, super::DisplayBoundsInfo) {
+        let displays = list_active_displays();
+        let trimmed = display_id.trim();
+        if trimmed.is_empty() || trimmed == "main" {
+            if let Some(m) = displays.iter().find(|(_, _, info)| info.is_main) {
+                return m.clone();
+            }
+            return displays[0].clone();
+        }
+        if let Some(hit) = displays
+            .iter()
+            .find(|(cg_id, _, info)| info.display_id == trimmed || cg_id.to_string() == trimmed)
+        {
+            return hit.clone();
+        }
+        if let Some(raw_num) = trimmed.strip_prefix("display:") {
+            if let Ok(parsed) = raw_num.parse::<u32>() {
+                if let Some(hit) = displays.iter().find(|(cg_id, _, _)| *cg_id == parsed) {
+                    return hit.clone();
+                }
+            }
+        }
+        displays
+            .iter()
+            .find(|(_, _, info)| info.is_main)
+            .cloned()
+            .unwrap_or_else(|| displays[0].clone())
+    }
+
+    pub fn find_window_bounds_cg(pid: u32, app_name: &str) -> Option<CGRect> {
+        let list = OwnedCf::from_raw(unsafe {
+            CGWindowListCopyWindowInfo(
+                K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+                0,
+            )
+        })?;
+        let (Some(k_layer), Some(k_owner), Some(k_pid), Some(k_alpha), Some(k_bounds)) = (
+            cf_str("kCGWindowLayer"),
+            cf_str("kCGWindowOwnerName"),
+            cf_str("kCGWindowOwnerPID"),
+            cf_str("kCGWindowAlpha"),
+            cf_str("kCGWindowBounds"),
+        ) else {
+            return None;
+        };
+        let (Some(k_x), Some(k_y), Some(k_width), Some(k_height)) =
+            (cf_str("X"), cf_str("Y"), cf_str("Width"), cf_str("Height"))
+        else {
+            return None;
+        };
+
+        let target_lower = app_name.trim().to_lowercase();
+        let target_canon = super::canonicalize_macos_app_name(app_name).to_lowercase();
+        let count = unsafe { CFArrayGetCount(list.as_ptr()) };
+
+        for idx in 0..count {
+            let dict = unsafe { CFArrayGetValueAtIndex(list.as_ptr(), idx) };
+            if dict.is_null() {
+                continue;
+            }
+            if dict_get_i64(dict, &k_layer).unwrap_or(-1) != 0 {
+                continue;
+            }
+            if dict_get_f64(dict, &k_alpha).unwrap_or(1.0) <= 0.01 {
+                continue;
+            }
+            let bounds_dict = unsafe { CFDictionaryGetValue(dict, k_bounds.as_ptr()) };
+            if bounds_dict.is_null() {
+                continue;
+            }
+            let w = dict_get_f64(bounds_dict, &k_width).unwrap_or(0.0);
+            let h = dict_get_f64(bounds_dict, &k_height).unwrap_or(0.0);
+            if w < 80.0 || h < 50.0 {
+                continue;
+            }
+            let win_pid = dict_get_i64(dict, &k_pid)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            let owner = dict_get_string(dict, &k_owner).unwrap_or_default();
+            if super::is_mingor_process(&owner, "", win_pid)
+                || super::is_system_chrome_owner(&owner)
+            {
+                continue;
+            }
+
+            let pid_hit = pid > 0 && win_pid == pid;
+            let owner_lower = owner.to_lowercase();
+            let name_hit = !target_lower.is_empty()
+                && (owner_lower == target_lower
+                    || owner_lower == target_canon
+                    || owner_lower.contains(&target_lower)
+                    || owner_lower.contains(&target_canon)
+                    || target_lower.contains(&owner_lower));
+            if pid_hit || name_hit {
+                let x = dict_get_f64(bounds_dict, &k_x).unwrap_or(0.0);
+                let y = dict_get_f64(bounds_dict, &k_y).unwrap_or(0.0);
+                return Some(CGRect {
+                    origin: CGPoint { x, y },
+                    size: CGSize {
+                        width: w,
+                        height: h,
+                    },
+                });
+            }
+        }
+        None
     }
 
     pub fn ax_copy_attr(elem: *const c_void, attr_name: &str) -> Option<OwnedCf> {
@@ -1026,6 +1195,7 @@ impl AccessibilityProvider for MacOsPlatform {
                 target_app: target.app_name.clone(),
                 nodes: Vec::new(),
                 web_text_excerpt: String::new(),
+                display_id: "main".into(),
             });
         }
 
@@ -1035,6 +1205,7 @@ impl AccessibilityProvider for MacOsPlatform {
                 target_app: target.app_name.clone(),
                 nodes: Vec::new(),
                 web_text_excerpt: String::new(),
+                display_id: "main".into(),
             });
         };
 
@@ -1069,12 +1240,50 @@ impl AccessibilityProvider for MacOsPlatform {
                 target_app: target.app_name.clone(),
                 nodes: Vec::new(),
                 web_text_excerpt: String::new(),
+                display_id: "main".into(),
             });
         };
 
-        let display = main_display_bounds();
-        let disp_w = display.size.width.max(1.0);
-        let disp_h = display.size.height.max(1.0);
+        // Resolve the actual display hosting this window (crucial for multi-monitor setups
+        // where Chrome/apps sit on a secondary display with negative or offset global coords).
+        let active_displays: Vec<DisplayBoundsInfo> = list_active_displays()
+            .into_iter()
+            .map(|(_, _, info)| info)
+            .collect();
+        let win_rect = match (
+            ax_get_point(root.as_ptr(), "AXPosition"),
+            ax_get_size(root.as_ptr(), "AXSize"),
+        ) {
+            (Some(p), Some(s)) if s.width >= 40.0 && s.height >= 40.0 => {
+                Some(CGRect { origin: p, size: s })
+            }
+            _ => find_window_bounds_cg(pid, &target.app_name),
+        };
+        let target_display = win_rect
+            .and_then(|r| {
+                select_display_for_rect(
+                    &active_displays,
+                    r.origin.x,
+                    r.origin.y,
+                    r.size.width,
+                    r.size.height,
+                )
+            })
+            .or_else(|| active_displays.iter().find(|d| d.is_main).cloned())
+            .unwrap_or_else(|| {
+                let b = main_display_bounds();
+                DisplayBoundsInfo {
+                    display_id: "main".into(),
+                    origin_x: b.origin.x,
+                    origin_y: b.origin.y,
+                    width: b.size.width.max(1.0),
+                    height: b.size.height.max(1.0),
+                    is_main: true,
+                }
+            });
+        let disp_w = target_display.width.max(1.0);
+        let disp_h = target_display.height.max(1.0);
+        let target_display_id = target_display.display_id.clone();
 
         let depth_cap = max_depth.clamp(1, 18);
         let mut nodes: Vec<UiTreeNode> = Vec::new();
@@ -1133,17 +1342,17 @@ impl AccessibilityProvider for MacOsPlatform {
                         if sz.width >= 4.0 && sz.height >= 4.0 {
                             let cx = pos.x + sz.width / 2.0;
                             let cy = pos.y + sz.height / 2.0;
-                            let nx = (cx - display.origin.x) / disp_w;
-                            let ny = (cy - display.origin.y) / disp_h;
-                            if (0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny) {
+                            let nx = (cx - target_display.origin_x) / disp_w;
+                            let ny = (cy - target_display.origin_y) / disp_h;
+                            if (-0.02..=1.02).contains(&nx) && (-0.02..=1.02).contains(&ny) {
                                 nodes.push(UiTreeNode {
                                     id: format!("ax-{}", nodes.len() + 1),
                                     role: role.clone(),
                                     label: compact_label,
                                     bounds: DisplayNormalizedCoord {
-                                        display_id: "main".into(),
-                                        nx,
-                                        ny,
+                                        display_id: target_display_id.clone(),
+                                        nx: nx.clamp(0.0, 1.0),
+                                        ny: ny.clamp(0.0, 1.0),
                                     },
                                 });
                             }
@@ -1182,6 +1391,7 @@ impl AccessibilityProvider for MacOsPlatform {
             target_app: target.app_name.clone(),
             nodes,
             web_text_excerpt: web_text_parts.join("\n"),
+            display_id: target_display_id,
         })
     }
 }
@@ -1201,14 +1411,12 @@ impl InputController for MacOsPlatform {
             return Err(PlatformError::PermissionDenied("accessibility".into()));
         }
 
-        let bounds = main_display_bounds();
-        let (x, y) = coord.to_logical_pixels(
-            bounds.origin.x,
-            bounds.origin.y,
-            bounds.size.width,
-            bounds.size.height,
-        )?;
+        let (_, _, disp) = resolve_display_by_id(&coord.display_id);
+        let (x, y) =
+            coord.to_logical_pixels(disp.origin_x, disp.origin_y, disp.width, disp.height)?;
         let pt = CGPoint { x, y };
+        let src = create_private_event_source();
+        let src_ptr = src.as_ref().map_or(std::ptr::null(), OwnedCf::as_ptr);
 
         let (down_type, up_type, cg_btn) = match button {
             MouseButton::Left => (
@@ -1229,7 +1437,7 @@ impl InputController for MacOsPlatform {
         };
 
         if let Some(mv) = OwnedCf::from_raw(unsafe {
-            CGEventCreateMouseEvent(std::ptr::null(), K_CG_EVENT_MOUSE_MOVED, pt, cg_btn)
+            CGEventCreateMouseEvent(src_ptr, K_CG_EVENT_MOUSE_MOVED, pt, cg_btn)
         }) {
             unsafe { CGEventPost(K_CG_HID_EVENT_TAP, mv.as_ptr()) };
         }
@@ -1238,13 +1446,14 @@ impl InputController for MacOsPlatform {
         let clicks = count.clamp(1, 3);
         for click_state in 1..=clicks {
             let down = OwnedCf::from_raw(unsafe {
-                CGEventCreateMouseEvent(std::ptr::null(), down_type, pt, cg_btn)
+                CGEventCreateMouseEvent(src_ptr, down_type, pt, cg_btn)
             })
             .ok_or_else(|| PlatformError::Internal("failed creating CGEvent mouse down".into()))?;
-            let up = OwnedCf::from_raw(unsafe {
-                CGEventCreateMouseEvent(std::ptr::null(), up_type, pt, cg_btn)
-            })
-            .ok_or_else(|| PlatformError::Internal("failed creating CGEvent mouse up".into()))?;
+            let up =
+                OwnedCf::from_raw(unsafe { CGEventCreateMouseEvent(src_ptr, up_type, pt, cg_btn) })
+                    .ok_or_else(|| {
+                        PlatformError::Internal("failed creating CGEvent mouse up".into())
+                    })?;
 
             unsafe {
                 CGEventSetIntegerValueField(
@@ -1278,27 +1487,78 @@ impl InputController for MacOsPlatform {
             return Ok(());
         }
 
-        // Inject UTF-16 chunks directly via CGEventKeyboardSetUnicodeString so
-        // Chinese/English/symbols work reliably without mutating user clipboard.
-        let utf16: Vec<u16> = text.encode_utf16().collect();
-        for chunk in utf16.chunks(16) {
-            let down =
-                OwnedCf::from_raw(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0, true) })
-                    .ok_or_else(|| {
-                        PlatformError::Internal("failed creating CGEvent key down".into())
-                    })?;
-            let up = OwnedCf::from_raw(unsafe {
-                CGEventCreateKeyboardEvent(std::ptr::null(), 0, false)
-            })
-            .ok_or_else(|| PlatformError::Internal("failed creating CGEvent key up".into()))?;
+        // Use a private CGEventSource and explicitly zero modifier flags so leftover
+        // Cmd/Ctrl state from a preceding shortcut (e.g. Cmd+T / Cmd+L) never corrupts
+        // text entry. Emit one Unicode scalar at a time without duplicating the string on
+        // keyUp, which Chromium/Electron Omnibox and Chinese IMEs drop or double-insert.
+        let src = create_private_event_source();
+        let src_ptr = src.as_ref().map_or(std::ptr::null(), OwnedCf::as_ptr);
+
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\r' || ch == '\n' {
+                if ch == '\r' && chars.peek() == Some(&'\n') {
+                    let _ = chars.next();
+                }
+                let down = OwnedCf::from_raw(unsafe {
+                    CGEventCreateKeyboardEvent(src_ptr, 0x24, true)
+                })
+                .ok_or_else(|| PlatformError::Internal("failed creating Return down".into()))?;
+                let up =
+                    OwnedCf::from_raw(unsafe { CGEventCreateKeyboardEvent(src_ptr, 0x24, false) })
+                        .ok_or_else(|| {
+                            PlatformError::Internal("failed creating Return up".into())
+                        })?;
+                unsafe {
+                    CGEventSetFlags(down.as_ptr(), 0);
+                    CGEventSetFlags(up.as_ptr(), 0);
+                    CGEventPost(K_CG_HID_EVENT_TAP, down.as_ptr());
+                    thread::sleep(Duration::from_millis(10));
+                    CGEventPost(K_CG_HID_EVENT_TAP, up.as_ptr());
+                }
+                thread::sleep(Duration::from_millis(18));
+                continue;
+            }
+            if ch == '\t' {
+                let down =
+                    OwnedCf::from_raw(unsafe { CGEventCreateKeyboardEvent(src_ptr, 0x30, true) })
+                        .ok_or_else(|| PlatformError::Internal("failed creating Tab down".into()))?;
+                let up =
+                    OwnedCf::from_raw(unsafe { CGEventCreateKeyboardEvent(src_ptr, 0x30, false) })
+                        .ok_or_else(|| PlatformError::Internal("failed creating Tab up".into()))?;
+                unsafe {
+                    CGEventSetFlags(down.as_ptr(), 0);
+                    CGEventSetFlags(up.as_ptr(), 0);
+                    CGEventPost(K_CG_HID_EVENT_TAP, down.as_ptr());
+                    thread::sleep(Duration::from_millis(6));
+                    CGEventPost(K_CG_HID_EVENT_TAP, up.as_ptr());
+                }
+                thread::sleep(Duration::from_millis(8));
+                continue;
+            }
+
+            let mut utf16_buf = [0u16; 2];
+            let utf16_slice = ch.encode_utf16(&mut utf16_buf);
+            let down = OwnedCf::from_raw(unsafe { CGEventCreateKeyboardEvent(src_ptr, 0, true) })
+                .ok_or_else(|| {
+                PlatformError::Internal("failed creating CGEvent key down".into())
+            })?;
+            let up = OwnedCf::from_raw(unsafe { CGEventCreateKeyboardEvent(src_ptr, 0, false) })
+                .ok_or_else(|| PlatformError::Internal("failed creating CGEvent key up".into()))?;
 
             unsafe {
-                CGEventKeyboardSetUnicodeString(down.as_ptr(), chunk.len(), chunk.as_ptr());
-                CGEventKeyboardSetUnicodeString(up.as_ptr(), chunk.len(), chunk.as_ptr());
+                CGEventSetFlags(down.as_ptr(), 0);
+                CGEventSetFlags(up.as_ptr(), 0);
+                CGEventKeyboardSetUnicodeString(
+                    down.as_ptr(),
+                    utf16_slice.len(),
+                    utf16_slice.as_ptr(),
+                );
                 CGEventPost(K_CG_HID_EVENT_TAP, down.as_ptr());
+                thread::sleep(Duration::from_millis(3));
                 CGEventPost(K_CG_HID_EVENT_TAP, up.as_ptr());
             }
-            thread::sleep(Duration::from_millis(12));
+            thread::sleep(Duration::from_millis(5));
         }
         Ok(())
     }
@@ -1312,21 +1572,17 @@ impl InputController for MacOsPlatform {
         let keycode = macos_keycode_for_name(key)
             .ok_or_else(|| PlatformError::Internal(format!("unsupported macOS key: {key}")))?;
         let flags = macos_modifier_flags(modifiers);
+        let src = create_private_event_source();
+        let src_ptr = src.as_ref().map_or(std::ptr::null(), OwnedCf::as_ptr);
 
-        let down = OwnedCf::from_raw(unsafe {
-            CGEventCreateKeyboardEvent(std::ptr::null(), keycode, true)
-        })
-        .ok_or_else(|| PlatformError::Internal("failed creating hotkey down".into()))?;
-        let up = OwnedCf::from_raw(unsafe {
-            CGEventCreateKeyboardEvent(std::ptr::null(), keycode, false)
-        })
-        .ok_or_else(|| PlatformError::Internal("failed creating hotkey up".into()))?;
+        let down = OwnedCf::from_raw(unsafe { CGEventCreateKeyboardEvent(src_ptr, keycode, true) })
+            .ok_or_else(|| PlatformError::Internal("failed creating hotkey down".into()))?;
+        let up = OwnedCf::from_raw(unsafe { CGEventCreateKeyboardEvent(src_ptr, keycode, false) })
+            .ok_or_else(|| PlatformError::Internal("failed creating hotkey up".into()))?;
 
         unsafe {
-            if flags != 0 {
-                CGEventSetFlags(down.as_ptr(), flags);
-                CGEventSetFlags(up.as_ptr(), flags);
-            }
+            CGEventSetFlags(down.as_ptr(), flags);
+            CGEventSetFlags(up.as_ptr(), flags);
             CGEventPost(K_CG_HID_EVENT_TAP, down.as_ptr());
             thread::sleep(Duration::from_millis(18));
             CGEventPost(K_CG_HID_EVENT_TAP, up.as_ptr());
@@ -1346,18 +1602,17 @@ impl InputController for MacOsPlatform {
             return Err(PlatformError::PermissionDenied("accessibility".into()));
         }
 
+        let src = create_private_event_source();
+        let src_ptr = src.as_ref().map_or(std::ptr::null(), OwnedCf::as_ptr);
+
         if let Some(c) = coord {
             c.validate()?;
-            let bounds = main_display_bounds();
-            let (x, y) = c.to_logical_pixels(
-                bounds.origin.x,
-                bounds.origin.y,
-                bounds.size.width,
-                bounds.size.height,
-            )?;
+            let (_, _, disp) = resolve_display_by_id(&c.display_id);
+            let (x, y) =
+                c.to_logical_pixels(disp.origin_x, disp.origin_y, disp.width, disp.height)?;
             if let Some(mv) = OwnedCf::from_raw(unsafe {
                 CGEventCreateMouseEvent(
-                    std::ptr::null(),
+                    src_ptr,
                     K_CG_EVENT_MOUSE_MOVED,
                     CGPoint { x, y },
                     K_CG_MOUSE_BUTTON_LEFT,
@@ -1371,7 +1626,7 @@ impl InputController for MacOsPlatform {
         let dy = delta_y.clamp(-40, 40);
         let dx = delta_x.clamp(-40, 40);
         let scroll_evt = OwnedCf::from_raw(unsafe {
-            CGEventCreateScrollWheelEvent(std::ptr::null(), K_CG_SCROLL_EVENT_UNIT_LINE, 2, dy, dx)
+            CGEventCreateScrollWheelEvent(src_ptr, K_CG_SCROLL_EVENT_UNIT_LINE, 2, dy, dx)
         })
         .ok_or_else(|| PlatformError::Internal("failed creating scroll wheel event".into()))?;
 
@@ -1480,7 +1735,11 @@ mod native_vision {
         ny: f64,
     }
 
-    pub fn ocr_image_file(image_path: &Path, locale: &str) -> PlatformResult<Vec<OcrTextBlock>> {
+    pub fn ocr_image_file(
+        image_path: &Path,
+        locale: &str,
+        display_id: &str,
+    ) -> PlatformResult<Vec<OcrTextBlock>> {
         let path_str = image_path
             .to_str()
             .ok_or_else(|| PlatformError::Internal("invalid OCR image path".into()))?;
@@ -1519,13 +1778,19 @@ mod native_vision {
         let items: Vec<RawOcrItem> = serde_json::from_str(&json_str)
             .map_err(|e| PlatformError::Internal(format!("invalid Vision OCR JSON: {e}")))?;
 
+        let target_display = if display_id.trim().is_empty() {
+            "main".to_string()
+        } else {
+            display_id.to_string()
+        };
+
         Ok(items
             .into_iter()
             .map(|it| OcrTextBlock {
                 text: it.text,
                 confidence: it.confidence,
                 bounds: DisplayNormalizedCoord {
-                    display_id: "main".into(),
+                    display_id: target_display.clone(),
                     nx: it.nx.clamp(0.0, 1.0),
                     ny: it.ny.clamp(0.0, 1.0),
                 },
@@ -1651,8 +1916,182 @@ impl ApplicationLauncher for MacOsPlatform {
         }
     }
 
+    fn open_url(&self, url: &str, app_name: Option<&str>) -> PlatformResult<()> {
+        let safe_url = validate_http_url(url)?;
+        if let Some(raw_app) = app_name.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(matched) = resolve_installed_macos_app(raw_app) {
+                let status = Command::new("/usr/bin/open")
+                    .arg("-a")
+                    .arg(&matched.path)
+                    .arg(&safe_url)
+                    .status()
+                    .map_err(|e| PlatformError::Internal(e.to_string()))?;
+                if status.success() {
+                    return Ok(());
+                }
+            }
+            let canonical = canonicalize_macos_app_name(raw_app);
+            let trimmed = sanitize_app_arg(&canonical)?;
+            let status = Command::new("/usr/bin/open")
+                .arg("-a")
+                .arg(&trimmed)
+                .arg(&safe_url)
+                .status()
+                .map_err(|e| PlatformError::Internal(e.to_string()))?;
+            if status.success() {
+                return Ok(());
+            }
+            return Err(PlatformError::Internal(format!(
+                "failed to open URL in macOS application '{trimmed}'"
+            )));
+        }
+
+        let status = Command::new("/usr/bin/open")
+            .arg(&safe_url)
+            .status()
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(PlatformError::Internal(
+                "failed to open URL in default macOS browser".into(),
+            ))
+        }
+    }
+
     fn list_installed_apps(&self) -> PlatformResult<Vec<InstalledAppInfo>> {
         Ok(native_vision::list_installed_apps())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl MacOsPlatform {
+    fn resolve_target_display_info(
+        &self,
+        target: Option<&ExternalWindowRef>,
+    ) -> (u32, usize, DisplayBoundsInfo) {
+        let all = native_cg::list_active_displays();
+        let infos: Vec<DisplayBoundsInfo> = all.iter().map(|(_, _, info)| info.clone()).collect();
+
+        // 1. Explicit target window
+        if let Some(t) = target {
+            if let Some(rect) = native_cg::find_window_bounds_cg(t.pid, &t.app_name) {
+                if let Some(hit) = select_display_for_rect(
+                    &infos,
+                    rect.origin.x,
+                    rect.origin.y,
+                    rect.size.width,
+                    rect.size.height,
+                ) {
+                    return native_cg::resolve_display_by_id(&hit.display_id);
+                }
+            }
+        }
+
+        // 2. Current foreground external app (when user is not focused on Mingor)
+        if let Ok(fg) = self.get_foreground_app() {
+            if !fg.is_mingor_self && !fg.app_name.is_empty() {
+                if let Some(rect) = native_cg::find_window_bounds_cg(fg.pid, &fg.app_name) {
+                    if let Some(hit) = select_display_for_rect(
+                        &infos,
+                        rect.origin.x,
+                        rect.origin.y,
+                        rect.size.width,
+                        rect.size.height,
+                    ) {
+                        return native_cg::resolve_display_by_id(&hit.display_id);
+                    }
+                }
+            }
+        }
+
+        // 3. Last recorded external target (e.g. Chrome on a secondary monitor)
+        if let Ok(last) = self.get_last_external_target() {
+            if let Some(rect) = native_cg::find_window_bounds_cg(last.pid, &last.app_name) {
+                if let Some(hit) = select_display_for_rect(
+                    &infos,
+                    rect.origin.x,
+                    rect.origin.y,
+                    rect.size.width,
+                    rect.size.height,
+                ) {
+                    return native_cg::resolve_display_by_id(&hit.display_id);
+                }
+            }
+        }
+
+        // 4. Cursor location display fallback
+        if let Ok((cx, cy)) = self.get_cursor_position() {
+            if let Some(hit) = select_display_for_rect(&infos, cx, cy, 1.0, 1.0) {
+                return native_cg::resolve_display_by_id(&hit.display_id);
+            }
+        }
+
+        native_cg::resolve_display_by_id("main")
+    }
+
+    fn capture_display_to_file(
+        &self,
+        requested_display_id: Option<&str>,
+        format: &str,
+        out_path: &Path,
+    ) -> PlatformResult<DisplayBoundsInfo> {
+        let (_cg_id, disp_index, disp_info) = match requested_display_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(did) => native_cg::resolve_display_by_id(did),
+            None => self.resolve_target_display_info(None),
+        };
+
+        // Primary capture strategy: exact virtual-desktop rect (`-R{x},{y},{w},{h}` glued
+        // without space so negative origins on left-hand secondary monitors are never parsed
+        // as CLI flags). Works uniformly on both primary and any secondary monitor.
+        let rect_flag = format!(
+            "-R{},{},{},{}",
+            disp_info.origin_x.round() as i64,
+            disp_info.origin_y.round() as i64,
+            disp_info.width.round().max(1.0) as i64,
+            disp_info.height.round().max(1.0) as i64,
+        );
+        let rect_ok = Command::new("/usr/sbin/screencapture")
+            .args(["-x", &rect_flag, "-t", format])
+            .arg(out_path)
+            .status()
+            .map(|s| s.success() && out_path.exists())
+            .unwrap_or(false);
+        if rect_ok {
+            return Ok(disp_info);
+        }
+
+        // Secondary strategy: 1-based display index (`-D <index>`)
+        let idx_str = disp_index.to_string();
+        let disp_ok = Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-D", &idx_str, "-t", format])
+            .arg(out_path)
+            .status()
+            .map(|s| s.success() && out_path.exists())
+            .unwrap_or(false);
+        if disp_ok {
+            return Ok(disp_info);
+        }
+
+        // Final fallback: main display (`-m`)
+        let main_ok = Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-m", "-t", format])
+            .arg(out_path)
+            .status()
+            .map(|s| s.success() && out_path.exists())
+            .unwrap_or(false);
+        if main_ok {
+            let (_, _, main_info) = native_cg::resolve_display_by_id("main");
+            return Ok(main_info);
+        }
+
+        let _ = fs::remove_file(out_path);
+        Err(PlatformError::Internal(
+            "screencapture did not produce an image".into(),
+        ))
     }
 }
 
@@ -1662,7 +2101,26 @@ impl ScreenPerceptionProvider for MacOsPlatform {
         Ok(query_visible_cg_windows(max_count.clamp(1, 16)))
     }
 
+    fn list_displays(&self) -> Vec<DisplayBoundsInfo> {
+        native_cg::list_active_displays()
+            .into_iter()
+            .map(|(_, _, info)| info)
+            .collect()
+    }
+
+    fn resolve_display_for_target(&self, target: Option<&ExternalWindowRef>) -> String {
+        self.resolve_target_display_info(target).2.display_id
+    }
+
     fn capture_active_screen(&self, max_dimension_px: u32) -> PlatformResult<CapturedScreenFrame> {
+        self.capture_display_screen(max_dimension_px, None)
+    }
+
+    fn capture_display_screen(
+        &self,
+        max_dimension_px: u32,
+        display_id: Option<&str>,
+    ) -> PlatformResult<CapturedScreenFrame> {
         if !native_cg::has_screen_recording_permission() {
             return Err(PlatformError::PermissionDenied("screen_recording".into()));
         }
@@ -1675,18 +2133,7 @@ impl ScreenPerceptionProvider for MacOsPlatform {
         let raw_path = std::env::temp_dir().join(format!("mingor-cap-{pid}-{stamp}.jpg"));
         let scaled_path = std::env::temp_dir().join(format!("mingor-cap-{pid}-{stamp}-s.jpg"));
 
-        let capture_status = Command::new("/usr/sbin/screencapture")
-            .args(["-x", "-m", "-t", "jpg"])
-            .arg(&raw_path)
-            .status()
-            .map_err(|e| PlatformError::Internal(format!("screencapture failed: {e}")))?;
-
-        if !capture_status.success() || !raw_path.exists() {
-            let _ = fs::remove_file(&raw_path);
-            return Err(PlatformError::Internal(
-                "screencapture did not produce an image".into(),
-            ));
-        }
+        let captured_disp = self.capture_display_to_file(display_id, "jpg", &raw_path)?;
 
         let max_dim = max_dimension_px.clamp(640, 1600);
         let scale_ok = Command::new("/usr/bin/sips")
@@ -1734,10 +2181,19 @@ impl ScreenPerceptionProvider for MacOsPlatform {
             base64_data: base64::engine::general_purpose::STANDARD.encode(bytes),
             width,
             height,
+            display_id: captured_disp.display_id,
         })
     }
 
     fn ocr_active_screen(&self, language: &str) -> PlatformResult<OcrScreenResult> {
+        self.ocr_display_screen(language, None)
+    }
+
+    fn ocr_display_screen(
+        &self,
+        language: &str,
+        display_id: Option<&str>,
+    ) -> PlatformResult<OcrScreenResult> {
         if !native_cg::has_screen_recording_permission() {
             return Err(PlatformError::PermissionDenied("screen_recording".into()));
         }
@@ -1750,20 +2206,10 @@ impl ScreenPerceptionProvider for MacOsPlatform {
         let pid = std::process::id();
         let img_path = std::env::temp_dir().join(format!("mingor-ocr-{pid}-{stamp}.png"));
 
-        let capture_status = Command::new("/usr/sbin/screencapture")
-            .args(["-x", "-m", "-t", "png"])
-            .arg(&img_path)
-            .status()
-            .map_err(|e| PlatformError::Internal(format!("screencapture for OCR failed: {e}")))?;
+        let captured_disp = self.capture_display_to_file(display_id, "png", &img_path)?;
 
-        if !capture_status.success() || !img_path.exists() {
-            let _ = fs::remove_file(&img_path);
-            return Err(PlatformError::Internal(
-                "screencapture did not produce an OCR image".into(),
-            ));
-        }
-
-        let blocks_res = native_vision::ocr_image_file(&img_path, language);
+        let blocks_res =
+            native_vision::ocr_image_file(&img_path, language, &captured_disp.display_id);
         let _ = fs::remove_file(&img_path);
         let blocks = blocks_res?;
 
@@ -1771,6 +2217,7 @@ impl ScreenPerceptionProvider for MacOsPlatform {
             blocks,
             latency_ms: started.elapsed().as_millis() as u64,
             engine: "macos_vision_framework".into(),
+            display_id: captured_disp.display_id,
         })
     }
 }

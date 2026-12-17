@@ -51,6 +51,7 @@ const API_NAME_TO_CANONICAL: Record<string, string> = {
   desktop_ocr_screen: "desktop.ocr_screen",
   desktop_focus_app: "desktop.focus_app",
   desktop_launch_app: "desktop.launch_app",
+  desktop_open_url: "desktop.open_url",
   desktop_click: "desktop.click",
   desktop_type: "desktop.type",
   desktop_hotkey: "desktop.hotkey",
@@ -74,6 +75,25 @@ const API_NAME_TO_CANONICAL: Record<string, string> = {
 };
 
 const DESKTOP_TOOLS: LlmToolDefinition[] = [
+  {
+    name: "desktop_open_url",
+    description:
+      "Open an http:// or https:// URL directly in a specific desktop browser (e.g. Google Chrome, Safari, Edge) or the system default browser in ONE fast, reliable step. ALWAYS prefer this over manually pressing Cmd+T / Cmd+L and typing a URL into the address bar, especially on multi-monitor setups.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: {
+          type: "string",
+          description: "Full http:// or https:// URL to open (e.g. https://www.baidu.com or https://www.google.com/search?q=...).",
+        },
+        appName: {
+          type: "string",
+          description: "Optional browser application name (e.g. Google Chrome, Safari, 谷歌浏览器, Edge).",
+        },
+      },
+      required: ["url"],
+    },
+  },
   {
     name: "desktop_launch_app",
     description:
@@ -136,7 +156,7 @@ const DESKTOP_TOOLS: LlmToolDefinition[] = [
   {
     name: "desktop_ocr_screen",
     description:
-      "Run fast local OS-native Vision OCR on the active screen to read all visible text and exact normalized (nx, ny) click coordinates in [0, 1]. Essential fallback for Electron/web/canvas/music apps when inspect_ui lacks controls or on text-only LLMs.",
+      "Run fast local OS-native Vision OCR on the active/target display to read all visible text and exact normalized (nx, ny) click coordinates in [0, 1]. Automatically targets the monitor hosting the active external app (supports multi-monitor setups). Essential fallback for Electron/web/canvas/music apps when inspect_ui lacks controls or on text-only LLMs.",
     parameters: {
       type: "object",
       properties: {
@@ -148,19 +168,39 @@ const DESKTOP_TOOLS: LlmToolDefinition[] = [
           type: "string",
           description: "Optional language hint e.g. zh-Hans, en-US.",
         },
+        targetApp: {
+          type: "string",
+          description: "Optional app name to OCR the monitor currently hosting that app.",
+        },
+        displayId: {
+          type: "string",
+          description: "Optional display identifier returned by inspect_ui/ocr_screen (e.g. 'main' or 'display:2').",
+        },
       },
     },
   },
   {
     name: "desktop_screenshot",
     description:
-      "Capture a single compressed screenshot of the active screen when UI tree and OCR are insufficient to locate non-text visual controls.",
-    parameters: { type: "object", properties: {} },
+      "Capture a single compressed screenshot of the active/target display when UI tree and OCR are insufficient to locate non-text visual controls. Supports multi-monitor setups.",
+    parameters: {
+      type: "object",
+      properties: {
+        targetApp: {
+          type: "string",
+          description: "Optional app name to capture the monitor currently hosting that app.",
+        },
+        displayId: {
+          type: "string",
+          description: "Optional display identifier (e.g. 'main' or 'display:2').",
+        },
+      },
+    },
   },
   {
     name: "desktop_click",
     description:
-      "Move cursor and click normalized screen coords nx, ny in [0, 1].",
+      "Move cursor and click normalized screen coords nx, ny in [0, 1] on the target display (supports multi-monitor setups).",
     parameters: {
       type: "object",
       properties: {
@@ -169,6 +209,10 @@ const DESKTOP_TOOLS: LlmToolDefinition[] = [
         button: { type: "string", enum: ["left", "right", "middle"] },
         count: { type: "integer", description: "Click count (1-3)." },
         targetApp: { type: "string", description: "Optional target app name." },
+        displayId: {
+          type: "string",
+          description: "Optional display identifier returned by inspect_ui/ocr_screen (e.g. 'main' or 'display:2').",
+        },
       },
       required: ["nx", "ny"],
     },
@@ -214,6 +258,7 @@ const DESKTOP_TOOLS: LlmToolDefinition[] = [
         nx: { type: "number", description: "Optional normalized X." },
         ny: { type: "number", description: "Optional normalized Y." },
         targetApp: { type: "string" },
+        displayId: { type: "string", description: "Optional display identifier (e.g. 'main' or 'display:2')." },
       },
       required: ["deltaY"],
     },
@@ -547,7 +592,8 @@ const NATIVE_AGENT_SYSTEM_PROMPT = [
   "For pure conversation or knowledge questions that need no computer actions, answer directly without calling tools.",
   "When the user asks to operate apps, browse/search the web, read screen content, control media, manage files, or draft/send messages, genuinely execute the task using native function-calling tools. NEVER fabricate pseudo-XML tags like <desktop.launch_app> or <｜DSML｜> in plain text.",
   "Dynamic app discovery: you can pass localized Chinese or English names directly to desktop_launch_app (e.g. 网易云音乐, 备忘录, 提醒事项, 谷歌浏览器, Safari, 邮件, 微信). If unsure of an app name, call desktop_list_apps first.",
-  "Primary browser workflow (Chrome / Safari): prefer operating the user's primary browser directly via desktop_launch_app -> desktop_hotkey([\"cmd\"], \"l\") -> desktop_type(url or search query) -> desktop_hotkey([], \"return\") -> desktop_wait(1200) -> desktop_inspect_ui (which extracts AXWebArea webpage text & links). Only use virtual browser_* tools when the user asks for background research / PiP / not stealing cursor focus.",
+  "Primary browser workflow (Chrome / Safari / Edge): ALWAYS prefer `desktop_open_url` to open any website or search URL directly in ONE step (e.g. `desktop_open_url({ url: \"https://www.baidu.com\", appName: \"Google Chrome\" })` or `https://www.baidu.com/s?wd=...`) instead of manually pressing Cmd+T/Cmd+L and typing URLs. After opening, if you need to read or click page content, follow with desktop_wait(1200) -> desktop_inspect_ui (which extracts AXWebArea webpage text & links) or desktop_ocr_screen. Only use virtual browser_* tools when the user asks for background research / PiP / not stealing cursor focus.",
+  "Multi-monitor awareness: desktop_inspect_ui, desktop_ocr_screen, and desktop_screenshot automatically resolve the monitor hosting the target window and report `Display: <id>` in their output. Pass `displayId` (or `targetApp`) to desktop_click / desktop_scroll when operating windows on a secondary display.",
   "Visual / Electron / Canvas fallback: if desktop_inspect_ui returns sparse or empty controls (common in music players, Electron apps, or rich webpages), IMMEDIATELY call desktop_ocr_screen to read every visible text label with exact normalized (nx, ny) click coordinates, then desktop_click. Never repeat a failing desktop_inspect_ui more than twice.",
   "Media & Clipboard: use desktop_media_control for play/pause/next/previous/volume; use desktop_clipboard_read / desktop_clipboard_write when copying/pasting structured text.",
   "Irreversible external actions (sending emails/messages, deleting files): you may invoke the appropriate tool (e.g. Mail/MCP/script); Mingor's security guard will automatically present an unforgeable confirmation bar to the user before execution.",
@@ -561,8 +607,8 @@ const FALLBACK_TEXT_AGENT_SYSTEM_PROMPT = [
   "Available tools:",
   "- desktop.list_apps { query? } / desktop.list_windows {}",
   "- desktop.inspect_ui { appName? } / desktop.ocr_screen { query?, language? } / desktop.screenshot {}",
-  "- desktop.focus_app { appName } / desktop.launch_app { appName }",
-  "- desktop.click { nx, ny, button?, count?, targetApp? }",
+  "- desktop.open_url { url, appName? } / desktop.focus_app { appName } / desktop.launch_app { appName }",
+  "- desktop.click { nx, ny, button?, count?, targetApp?, displayId? }",
   "- desktop.type { text, targetApp? } / desktop.hotkey { modifiers[], key, targetApp? }",
   "- desktop.scroll { deltaY, deltaX?, nx?, ny?, targetApp? } / desktop.wait { durationMs }",
   "- desktop.media_control { mediaAction } / desktop.clipboard_read {} / desktop.clipboard_write { text }",
@@ -591,7 +637,28 @@ export function normalizeActionParams(
 ): Record<string, unknown> {
   const p: Record<string, unknown> = { ...rawParams };
 
-  if (
+  if (canonicalTool === "desktop.open_url") {
+    if (typeof p["url"] !== "string" || !p["url"].trim()) {
+      const alias = p["href"] ?? p["link"] ?? p["uri"] ?? p["website"];
+      if (typeof alias === "string" && alias.trim()) {
+        p["url"] = alias.trim();
+      }
+    }
+    if (typeof p["url"] === "string") {
+      const rawUrl = p["url"].trim();
+      if (rawUrl && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl) && rawUrl.includes(".")) {
+        p["url"] = `https://${rawUrl}`;
+      } else {
+        p["url"] = rawUrl;
+      }
+    }
+    if (typeof p["appName"] !== "string" || !p["appName"].trim()) {
+      const alias = p["browser"] ?? p["app"] ?? p["application"] ?? p["targetApp"] ?? p["name"];
+      if (typeof alias === "string" && alias.trim()) {
+        p["appName"] = alias.trim();
+      }
+    }
+  } else if (
     canonicalTool === "desktop.launch_app" ||
     canonicalTool === "desktop.focus_app" ||
     canonicalTool === "desktop.inspect_ui"
@@ -654,9 +721,22 @@ export function normalizeActionParams(
     if (typeof p["targetApp"] !== "string" && typeof p["appName"] === "string") {
       p["targetApp"] = p["appName"];
     }
+    if (typeof p["displayId"] !== "string" && typeof p["display_id"] === "string") {
+      p["displayId"] = p["display_id"];
+    }
   } else if (canonicalTool === "desktop.scroll") {
     if (typeof p["deltaY"] !== "number" && typeof p["amount"] === "number") {
       p["deltaY"] = p["amount"];
+    }
+    if (typeof p["displayId"] !== "string" && typeof p["display_id"] === "string") {
+      p["displayId"] = p["display_id"];
+    }
+  } else if (canonicalTool === "desktop.screenshot") {
+    if (typeof p["displayId"] !== "string" && typeof p["display_id"] === "string") {
+      p["displayId"] = p["display_id"];
+    }
+    if (typeof p["targetApp"] !== "string" && typeof p["appName"] === "string") {
+      p["targetApp"] = p["appName"];
     }
   } else if (canonicalTool === "desktop.media_control") {
     if (typeof p["mediaAction"] !== "string" || !p["mediaAction"].trim()) {
@@ -684,6 +764,12 @@ export function normalizeActionParams(
     if (typeof p["query"] !== "string") {
       const alias = p["keyword"] ?? p["search"] ?? p["filter"];
       if (typeof alias === "string" && alias.trim()) p["query"] = alias.trim();
+    }
+    if (typeof p["displayId"] !== "string" && typeof p["display_id"] === "string") {
+      p["displayId"] = p["display_id"];
+    }
+    if (typeof p["targetApp"] !== "string" && typeof p["appName"] === "string") {
+      p["targetApp"] = p["appName"];
     }
   } else if (canonicalTool === "browser.press_key") {
     if (typeof p["key"] !== "string" || !p["key"].trim()) {
@@ -1109,6 +1195,23 @@ function formatStageNarration(
     typeof params[key] === "string" ? params[key].trim() : "";
 
   switch (tool) {
+    case "desktop.open_url": {
+      const rawUrl = str("url");
+      let host = rawUrl.slice(0, 42);
+      try {
+        host = new URL(rawUrl).hostname;
+      } catch {
+        // keep raw snippet
+      }
+      const app = str("appName");
+      return zh
+        ? app
+          ? `正在用 ${app} 打开 ${host}…`
+          : `正在浏览器打开 ${host}…`
+        : app
+          ? `Opening ${host} in ${app}…`
+          : `Opening ${host} in browser…`;
+    }
     case "desktop.launch_app": {
       const app = str("appName") || (zh ? "目标应用" : "application");
       return zh ? `正在打开 ${app}…` : `Opening ${app}…`;

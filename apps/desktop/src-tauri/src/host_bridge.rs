@@ -7,8 +7,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::config::MingorConfig;
 use crate::platform::traits::{
-    DesktopPlatform, DisplayNormalizedCoord, ExternalWindowRef, MediaAction, MouseButton,
-    PlatformError,
+    validate_http_url, DesktopPlatform, DisplayNormalizedCoord, ExternalWindowRef, MediaAction,
+    MouseButton, PlatformError,
 };
 use crate::security::kill_switch::KillSwitch;
 
@@ -56,6 +56,10 @@ pub struct HostDesktopActionRequest {
     pub language: Option<String>,
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub display_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -141,6 +145,8 @@ pub struct ActionOverlayEvent {
     pub id: String,
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nx: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ny: Option<f64>,
@@ -224,6 +230,71 @@ pub struct HostBridgeContext {
     pub session_token: String,
     pub takeover: Arc<TakeoverGuard>,
     pub on_overlay_event: Option<OverlayEmitter>,
+    pub last_perceived_display_id: RwLock<String>,
+}
+
+fn remember_display_id(ctx: &HostBridgeContext, display_id: &str) {
+    let trimmed = display_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = ctx.last_perceived_display_id.write() {
+        *guard = trimmed.to_string();
+    }
+}
+
+fn resolve_action_display_id(
+    ctx: &HostBridgeContext,
+    requested_display_id: Option<&str>,
+    target_app: Option<&str>,
+) -> String {
+    if let Some(did) = requested_display_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return did.to_string();
+    }
+    if let Some(app) = target_app.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(target) = resolve_target_window(&*ctx.platform, Some(app), None) {
+            let resolved = ctx.platform.resolve_display_for_target(Some(&target));
+            if !resolved.is_empty() {
+                return resolved;
+            }
+        }
+    }
+    if let Ok(guard) = ctx.last_perceived_display_id.read() {
+        let remembered = guard.trim();
+        if !remembered.is_empty() {
+            return remembered.to_string();
+        }
+    }
+    ctx.platform.resolve_display_for_target(None)
+}
+
+fn foreground_matches_target(fg_name: &str, fg_id: &str, requested: &str) -> bool {
+    let req = requested.trim().to_lowercase();
+    if req.is_empty() {
+        return true;
+    }
+    let name = fg_name.trim().to_lowercase();
+    let id = fg_id.trim().to_lowercase();
+    if name == req || id == req || name.contains(&req) || req.contains(&name) || id.contains(&req) {
+        return true;
+    }
+    let canonical = match req.as_str() {
+        "谷歌浏览器" | "google chrome" | "chrome" | "chrome浏览器" | "浏览器" => {
+            "google chrome"
+        }
+        "备忘录" | "notes" | "apple notes" => "notes",
+        "提醒事项" | "提醒" | "reminders" => "reminders",
+        "网易云音乐" | "网易云" | "netease music" | "neteasemusic" => "neteasemusic",
+        "微信" | "wechat" => "wechat",
+        "邮件" | "mail" => "mail",
+        "访达" | "finder" => "finder",
+        "终端" | "terminal" => "terminal",
+        _ => req.as_str(),
+    };
+    name.contains(canonical) || id.contains(canonical)
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -334,13 +405,16 @@ fn ensure_safe_for_injection(
         }
     }
 
-    // Guard 4: Isolate Mingor self-focus — restore external target before injecting input
-    let should_refocus = target_app.is_some()
-        || ctx
-            .platform
-            .get_foreground_app()
-            .map(|fg| fg.is_mingor_self)
-            .unwrap_or(false);
+    // Guard 4: Isolate Mingor self-focus — restore external target ONLY when Mingor
+    // itself is focused or the requested target_app is not already the active foreground
+    // app (re-invoking `open -a` on an already-focused Chrome window can drop Omnibox focus).
+    let fg = ctx.platform.get_foreground_app().ok();
+    let should_refocus = match (&fg, target_app) {
+        (Some(f), _) if f.is_mingor_self => true,
+        (Some(f), Some(req_app)) => !foreground_matches_target(&f.app_name, &f.app_id, req_app),
+        (None, Some(_)) => true,
+        _ => false,
+    };
     if should_refocus {
         if let Some(target) = resolve_target_window(&*ctx.platform, target_app, None) {
             let _ = ctx.platform.restore_focus(&target);
@@ -439,17 +513,40 @@ pub fn execute_host_action(
                 })
                 .unwrap_or(1024)
                 .clamp(640, 1600);
-            match ctx.platform.capture_active_screen(max_dim) {
+            let target_disp_opt: Option<String> = req
+                .display_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    let app_hint = req.app_name.as_deref().or(req.target_app.as_deref());
+                    app_hint.and_then(|name| {
+                        resolve_target_window(&*ctx.platform, Some(name), req.app_id.as_deref())
+                            .map(|t| ctx.platform.resolve_display_for_target(Some(&t)))
+                    })
+                });
+            match ctx
+                .platform
+                .capture_display_screen(max_dim, target_disp_opt.as_deref())
+            {
                 Ok(frame) => {
+                    let disp = if frame.display_id.is_empty() {
+                        "main".to_string()
+                    } else {
+                        frame.display_id.clone()
+                    };
+                    remember_display_id(ctx, &disp);
                     emit_overlay(
                         ctx,
                         ActionOverlayEvent {
                             id: next_overlay_id("screen"),
                             kind: "inspect".into(),
+                            display_id: Some(disp.clone()),
                             nx: None,
                             ny: None,
                             label: "Screen Capture".into(),
-                            detail: Some(format!("{}×{}", frame.width, frame.height)),
+                            detail: Some(format!("{}×{} ({disp})", frame.width, frame.height)),
                             button: None,
                             count: None,
                             delta_x: None,
@@ -461,7 +558,7 @@ pub fn execute_host_action(
                     HostDesktopActionResponse {
                         ok: true,
                         output: format!(
-                            "Captured compressed active screen ({}x{}, {}).",
+                            "Captured compressed screen on display \"{disp}\" ({}x{}, {}).",
                             frame.width, frame.height, frame.mime_type
                         ),
                         error_code: None,
@@ -497,11 +594,18 @@ pub fn execute_host_action(
                 .get_window_ui_tree(&target, req.max_depth.unwrap_or(14))
             {
                 Ok(tree) => {
+                    let disp = if tree.display_id.is_empty() {
+                        "main".to_string()
+                    } else {
+                        tree.display_id.clone()
+                    };
+                    remember_display_id(ctx, &disp);
                     emit_overlay(
                         ctx,
                         ActionOverlayEvent {
                             id: next_overlay_id("inspect"),
                             kind: "inspect".into(),
+                            display_id: Some(disp.clone()),
                             nx: None,
                             ny: None,
                             label: tree.target_app.clone(),
@@ -515,8 +619,9 @@ pub fn execute_host_action(
                         },
                     );
                     let mut lines = vec![format!(
-                        "Target App: {} (Title: {}, Nodes: {})",
+                        "Target App: {} (Display: {}, Title: {}, Nodes: {})",
                         tree.target_app,
+                        disp,
                         if target.window_title.is_empty() {
                             "N/A"
                         } else {
@@ -585,13 +690,36 @@ pub fn execute_host_action(
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("zh-Hans");
-            match ctx.platform.ocr_active_screen(lang) {
+            let target_disp_opt: Option<String> = req
+                .display_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    let app_hint = req.app_name.as_deref().or(req.target_app.as_deref());
+                    app_hint.and_then(|name| {
+                        resolve_target_window(&*ctx.platform, Some(name), req.app_id.as_deref())
+                            .map(|t| ctx.platform.resolve_display_for_target(Some(&t)))
+                    })
+                });
+            match ctx
+                .platform
+                .ocr_display_screen(lang, target_disp_opt.as_deref())
+            {
                 Ok(res) => {
+                    let disp = if res.display_id.is_empty() {
+                        "main".to_string()
+                    } else {
+                        res.display_id.clone()
+                    };
+                    remember_display_id(ctx, &disp);
                     emit_overlay(
                         ctx,
                         ActionOverlayEvent {
                             id: next_overlay_id("ocr"),
                             kind: "inspect".into(),
+                            display_id: Some(disp.clone()),
                             nx: None,
                             ny: None,
                             label: "Screen OCR".into(),
@@ -610,8 +738,9 @@ pub fn execute_host_action(
                     );
                     let filter = req.query.as_deref().unwrap_or("").trim().to_lowercase();
                     let mut lines = vec![format!(
-                        "OCR Engine: {} ({} blocks in {}ms). Format: \"text\" (nx, ny)",
+                        "OCR Engine: {} (Display: {}, {} blocks in {}ms). Format: \"text\" (nx, ny)",
                         res.engine,
+                        disp,
                         res.blocks.len(),
                         res.latency_ms
                     )];
@@ -672,6 +801,7 @@ pub fn execute_host_action(
                         ActionOverlayEvent {
                             id: next_overlay_id("media"),
                             kind: "hotkey".into(),
+                            display_id: None,
                             nx: None,
                             ny: None,
                             label: label.into(),
@@ -785,12 +915,15 @@ pub fn execute_host_action(
                     if ctx.platform.platform_name() != "mock" {
                         std::thread::sleep(std::time::Duration::from_millis(140));
                     }
+                    let resolved_disp = ctx.platform.resolve_display_for_target(Some(&target));
+                    remember_display_id(ctx, &resolved_disp);
                     let _ = ctx.platform.record_external_target(target.clone());
                     emit_overlay(
                         ctx,
                         ActionOverlayEvent {
                             id: next_overlay_id("focus"),
                             kind: "focus".into(),
+                            display_id: Some(resolved_disp.clone()),
                             nx: None,
                             ny: None,
                             label: target.app_name.clone(),
@@ -804,7 +937,7 @@ pub fn execute_host_action(
                         },
                     );
                     HostDesktopActionResponse::ok_text(format!(
-                        "Focused application: {}",
+                        "Focused application: {} (display: {resolved_disp})",
                         target.app_name
                     ))
                 }
@@ -884,12 +1017,15 @@ pub fn execute_host_action(
                         }
                         std::thread::sleep(std::time::Duration::from_millis(160));
                     }
+                    let resolved_disp = ctx.platform.resolve_display_for_target(Some(&settled_ref));
+                    remember_display_id(ctx, &resolved_disp);
                     let _ = ctx.platform.record_external_target(settled_ref);
                     emit_overlay(
                         ctx,
                         ActionOverlayEvent {
                             id: next_overlay_id("launch"),
                             kind: "focus".into(),
+                            display_id: Some(resolved_disp.clone()),
                             nx: None,
                             ny: None,
                             label: app_name.to_string(),
@@ -902,7 +1038,100 @@ pub fn execute_host_action(
                             timestamp: now_unix_ms(),
                         },
                     );
-                    HostDesktopActionResponse::ok_text(format!("Launched application: {app_name}"))
+                    HostDesktopActionResponse::ok_text(format!(
+                        "Launched application: {app_name} (display: {resolved_disp})"
+                    ))
+                }
+                Err(e) => format_platform_err(e),
+            }
+        }
+        "open_url" => {
+            if ctx.kill_switch.is_locked() {
+                return HostDesktopActionResponse::err_text(
+                    "kill_switch",
+                    PlatformError::KillSwitchEngaged.to_string(),
+                );
+            }
+            let raw_url = req.url.as_deref().unwrap_or("").trim();
+            let safe_url = match validate_http_url(raw_url) {
+                Ok(u) => u,
+                Err(e) => {
+                    return HostDesktopActionResponse::err_text("invalid_url", e.to_string());
+                }
+            };
+            let browser_app = req
+                .app_name
+                .as_deref()
+                .or(req.target_app.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(app) = browser_app {
+                let app_lower = app.to_lowercase();
+                if blacklist.iter().any(|b| {
+                    let r = b.trim().to_lowercase();
+                    !r.is_empty() && app_lower.contains(&r)
+                }) {
+                    return HostDesktopActionResponse::err_text(
+                        "privacy_locked",
+                        format!("Blocked open_url: target '{app}' is in privacy blacklist."),
+                    );
+                }
+            }
+            match ctx.platform.open_url(&safe_url, browser_app) {
+                Ok(()) => {
+                    let mut settled_ref: Option<ExternalWindowRef> = None;
+                    if ctx.platform.platform_name() != "mock" {
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_millis(1400);
+                        while std::time::Instant::now() < deadline {
+                            std::thread::sleep(std::time::Duration::from_millis(80));
+                            if let Ok(fg) = ctx.platform.get_foreground_app() {
+                                if !fg.is_mingor_self
+                                    && browser_app.is_none_or(|b| {
+                                        foreground_matches_target(&fg.app_name, &fg.app_id, b)
+                                    })
+                                {
+                                    settled_ref = Some(ExternalWindowRef {
+                                        app_id: fg.app_id,
+                                        app_name: fg.app_name,
+                                        window_title: fg.window_title,
+                                        pid: fg.pid,
+                                    });
+                                    break;
+                                }
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(160));
+                    }
+                    let resolved_disp = ctx
+                        .platform
+                        .resolve_display_for_target(settled_ref.as_ref());
+                    remember_display_id(ctx, &resolved_disp);
+                    if let Some(ref target_ref) = settled_ref {
+                        let _ = ctx.platform.record_external_target(target_ref.clone());
+                    }
+                    let label = browser_app.unwrap_or("Browser").to_string();
+                    emit_overlay(
+                        ctx,
+                        ActionOverlayEvent {
+                            id: next_overlay_id("url"),
+                            kind: "focus".into(),
+                            display_id: Some(resolved_disp.clone()),
+                            nx: None,
+                            ny: None,
+                            label: label.clone(),
+                            detail: Some("Open URL".into()),
+                            button: None,
+                            count: None,
+                            delta_x: None,
+                            delta_y: None,
+                            duration_ms: 1300,
+                            timestamp: now_unix_ms(),
+                        },
+                    );
+                    HostDesktopActionResponse::ok_text(format!(
+                        "Opened URL {safe_url} in {label} (display: {resolved_disp})."
+                    ))
                 }
                 Err(e) => format_platform_err(e),
             }
@@ -917,8 +1146,14 @@ pub fn execute_host_action(
             if let Err((code, msg)) = ensure_safe_for_injection(ctx, req.target_app.as_deref()) {
                 return HostDesktopActionResponse::err_text(code, msg);
             }
+            let target_disp = resolve_action_display_id(
+                ctx,
+                req.display_id.as_deref(),
+                req.target_app.as_deref(),
+            );
+            remember_display_id(ctx, &target_disp);
             let coord = DisplayNormalizedCoord {
-                display_id: "main".into(),
+                display_id: target_disp.clone(),
                 nx,
                 ny,
             };
@@ -946,6 +1181,7 @@ pub fn execute_host_action(
                     ActionOverlayEvent {
                         id: next_overlay_id("click"),
                         kind: "click".into(),
+                        display_id: Some(target_disp.clone()),
                         nx: Some(nx),
                         ny: Some(ny),
                         label: click_label.into(),
@@ -968,7 +1204,7 @@ pub fn execute_host_action(
                         ctx.takeover.record_ai_cursor(pos);
                     }
                     HostDesktopActionResponse::ok_text(format!(
-                        "Clicked ({nx:.3}, {ny:.3}) count={count}"
+                        "Clicked ({nx:.3}, {ny:.3}) on display \"{target_disp}\" count={count}"
                     ))
                 }
                 Err(e) => format_platform_err(e),
@@ -991,12 +1227,18 @@ pub fn execute_host_action(
             ctx.kill_switch.disarm_when_idle();
             match res {
                 Ok(()) => {
+                    let target_disp = resolve_action_display_id(
+                        ctx,
+                        req.display_id.as_deref(),
+                        req.target_app.as_deref(),
+                    );
                     // Never expose raw typed plaintext in the screen overlay (privacy guard)
                     emit_overlay(
                         ctx,
                         ActionOverlayEvent {
                             id: next_overlay_id("type"),
                             kind: "type".into(),
+                            display_id: Some(target_disp),
                             nx: None,
                             ny: None,
                             label: format!("{char_count} chars"),
@@ -1035,11 +1277,17 @@ pub fn execute_host_action(
                     if ctx.platform.platform_name() != "mock" {
                         std::thread::sleep(std::time::Duration::from_millis(180));
                     }
+                    let target_disp = resolve_action_display_id(
+                        ctx,
+                        req.display_id.as_deref(),
+                        req.target_app.as_deref(),
+                    );
                     emit_overlay(
                         ctx,
                         ActionOverlayEvent {
                             id: next_overlay_id("hotkey"),
                             kind: "hotkey".into(),
+                            display_id: Some(target_disp),
                             nx: None,
                             ny: None,
                             label: format_hotkey_display(&req.modifiers, &key),
@@ -1069,9 +1317,15 @@ pub fn execute_host_action(
             if let Err((code, msg)) = ensure_safe_for_injection(ctx, req.target_app.as_deref()) {
                 return HostDesktopActionResponse::err_text(code, msg);
             }
+            let target_disp = resolve_action_display_id(
+                ctx,
+                req.display_id.as_deref(),
+                req.target_app.as_deref(),
+            );
+            remember_display_id(ctx, &target_disp);
             let coord = match (req.nx, req.ny) {
                 (Some(nx), Some(ny)) => Some(DisplayNormalizedCoord {
-                    display_id: "main".into(),
+                    display_id: target_disp.clone(),
                     nx,
                     ny,
                 }),
@@ -1084,6 +1338,7 @@ pub fn execute_host_action(
                 ActionOverlayEvent {
                     id: next_overlay_id("scroll"),
                     kind: "scroll".into(),
+                    display_id: Some(target_disp),
                     nx: req.nx.map(|v| v.clamp(0.0, 1.0)),
                     ny: req.ny.map(|v| v.clamp(0.0, 1.0)),
                     label: if dy < 0 {
@@ -1278,6 +1533,7 @@ mod tests {
             session_token: "a".repeat(64),
             takeover: Arc::new(TakeoverGuard::new()),
             on_overlay_event: None,
+            last_perceived_display_id: RwLock::new("main".into()),
         })
     }
 
@@ -1441,6 +1697,7 @@ mod tests {
                     g.push(evt);
                 }
             })),
+            last_perceived_display_id: RwLock::new("main".into()),
         });
 
         let click_res = execute_host_action(
@@ -1506,5 +1763,137 @@ mod tests {
         assert_eq!(recorded[2].kind, "type");
         assert!(!recorded[2].label.contains(secret_text));
         assert!(recorded[2].label.contains("25 chars"));
+    }
+
+    #[test]
+    fn multi_monitor_geometry_selects_secondary_and_negative_origin_displays() {
+        use crate::platform::traits::{select_display_for_rect, DisplayBoundsInfo};
+
+        let displays = vec![
+            DisplayBoundsInfo {
+                display_id: "display:left".into(),
+                origin_x: -1920.0,
+                origin_y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+                is_main: false,
+            },
+            DisplayBoundsInfo {
+                display_id: "main".into(),
+                origin_x: 0.0,
+                origin_y: 0.0,
+                width: 1512.0,
+                height: 982.0,
+                is_main: true,
+            },
+            DisplayBoundsInfo {
+                display_id: "display:right".into(),
+                origin_x: 1512.0,
+                origin_y: 0.0,
+                width: 2560.0,
+                height: 1440.0,
+                is_main: false,
+            },
+        ];
+
+        // Chrome sitting on left-hand negative-coordinate secondary monitor
+        let left_hit = select_display_for_rect(&displays, -1600.0, 120.0, 1200.0, 800.0).unwrap();
+        assert_eq!(left_hit.display_id, "display:left");
+
+        // Window straddling main + right display (75% on right display)
+        let straddle_hit =
+            select_display_for_rect(&displays, 1212.0, 100.0, 1200.0, 800.0).unwrap();
+        assert_eq!(straddle_hit.display_id, "display:right");
+
+        // Window on main display
+        let main_hit = select_display_for_rect(&displays, 100.0, 80.0, 1000.0, 700.0).unwrap();
+        assert_eq!(main_hit.display_id, "main");
+    }
+
+    #[test]
+    fn open_url_enforces_http_scheme_kill_switch_and_propagates_display_id() {
+        let events: Arc<Mutex<Vec<ActionOverlayEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+
+        let ctx = Arc::new(HostBridgeContext {
+            platform: Arc::new(MockPlatform::new(ForegroundAppInfo {
+                app_id: "com.google.Chrome".into(),
+                app_name: "Google Chrome".into(),
+                window_title: "New Tab".into(),
+                is_mingor_self: false,
+                pid: 512,
+            })),
+            kill_switch: Arc::new(KillSwitch::new()),
+            config: Arc::new(RwLock::new(MingorConfig::default())),
+            session_token: "c".repeat(64),
+            takeover: Arc::new(TakeoverGuard::new()),
+            on_overlay_event: Some(Arc::new(move |evt| {
+                if let Ok(mut g) = captured.lock() {
+                    g.push(evt);
+                }
+            })),
+            last_perceived_display_id: RwLock::new("display:2".into()),
+        });
+
+        // Legal https URL succeeds
+        let ok = execute_host_action(
+            &ctx,
+            HostDesktopActionRequest {
+                action: "open_url".into(),
+                url: Some("https://www.baidu.com".into()),
+                app_name: Some("Google Chrome".into()),
+                ..Default::default()
+            },
+        );
+        assert!(ok.ok);
+        assert!(ok.output.contains("https://www.baidu.com"));
+
+        // Non-http schemes are rejected
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "https://bad url.com",
+        ] {
+            let blocked = execute_host_action(
+                &ctx,
+                HostDesktopActionRequest {
+                    action: "open_url".into(),
+                    url: Some(bad.into()),
+                    ..Default::default()
+                },
+            );
+            assert!(!blocked.ok, "expected rejection for {bad}");
+            assert_eq!(blocked.error_code.as_deref(), Some("invalid_url"));
+        }
+
+        // Explicit displayId propagates through click & overlay event
+        let click_secondary = execute_host_action(
+            &ctx,
+            HostDesktopActionRequest {
+                action: "click".into(),
+                nx: Some(0.5),
+                ny: Some(0.3),
+                display_id: Some("display:2".into()),
+                ..Default::default()
+            },
+        );
+        assert!(click_secondary.ok);
+        assert!(click_secondary.output.contains("display:2"));
+        let recorded = events.lock().unwrap();
+        let last_click = recorded.iter().rfind(|e| e.kind == "click").unwrap();
+        assert_eq!(last_click.display_id.as_deref(), Some("display:2"));
+
+        // Foreground alias matching avoids resetting Omnibox focus on already-focused Chrome
+        assert!(foreground_matches_target(
+            "Google Chrome",
+            "com.google.Chrome",
+            "谷歌浏览器"
+        ));
+        assert!(!foreground_matches_target(
+            "Notes",
+            "com.apple.Notes",
+            "Google Chrome"
+        ));
     }
 }

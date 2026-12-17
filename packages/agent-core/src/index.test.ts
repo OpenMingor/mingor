@@ -21,6 +21,10 @@ import {
   startAuthenticatedSidecar,
   verifySidecarToken,
 } from "./index.js";
+import {
+  normalizeActionParams,
+  selectNativeAgentTools,
+} from "./loop/autonomousLoop.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -2001,5 +2005,34 @@ describe("@mingor/agent-core", () => {
     expect(collected).toContain("alice@example.com");
     expect(collected).toContain("邮件已发送给 alice@example.com。");
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("normalizes desktop.open_url bare domains and multi-monitor displayId aliases", () => {
+    const openUrlParams = normalizeActionParams("desktop.open_url", {
+      href: "www.baidu.com",
+      browser: "谷歌浏览器",
+    });
+    expect(openUrlParams["url"]).toBe("https://www.baidu.com");
+    expect(openUrlParams["appName"]).toBe("谷歌浏览器");
+
+    const clickParams = normalizeActionParams("desktop.click", {
+      x: 0.45,
+      y: 0.22,
+      display_id: "display:2",
+      appName: "Google Chrome",
+    });
+    expect(clickParams["nx"]).toBe(0.45);
+    expect(clickParams["ny"]).toBe(0.22);
+    expect(clickParams["displayId"]).toBe("display:2");
+    expect(clickParams["targetApp"]).toBe("Google Chrome");
+
+    const tools = selectNativeAgentTools(createDefaultConfig(), {
+      turnId: "t-open-url-schema",
+      inputChannel: "text",
+      text: "用谷歌浏览器打开百度",
+      attachments: [],
+      timestamp: Date.now(),
+    });
+    expect(tools.some((t) => t.name === "desktop_open_url")).toBe(true);
   });
 });

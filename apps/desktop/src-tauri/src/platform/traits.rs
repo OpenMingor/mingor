@@ -21,6 +21,102 @@ pub type PlatformResult<T> = Result<T, PlatformError>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct DisplayBoundsInfo {
+    pub display_id: String,
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub is_main: bool,
+}
+
+/// Pure multi-monitor geometry helper: picks the display with the largest
+/// overlap area with the given window rectangle, falling back to the nearest
+/// display center and finally the main display.
+pub fn select_display_for_rect(
+    displays: &[DisplayBoundsInfo],
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Option<DisplayBoundsInfo> {
+    if displays.is_empty() {
+        return None;
+    }
+    let rx1 = x;
+    let ry1 = y;
+    let rx2 = x + w.max(0.0);
+    let ry2 = y + h.max(0.0);
+
+    let mut best_overlap: Option<(&DisplayBoundsInfo, f64)> = None;
+    for d in displays {
+        let dx1 = d.origin_x;
+        let dy1 = d.origin_y;
+        let dx2 = d.origin_x + d.width.max(0.0);
+        let dy2 = d.origin_y + d.height.max(0.0);
+        let ox = (rx2.min(dx2) - rx1.max(dx1)).max(0.0);
+        let oy = (ry2.min(dy2) - ry1.max(dy1)).max(0.0);
+        let area = ox * oy;
+        if area > 0.0 && best_overlap.is_none_or(|(_, best)| area > best) {
+            best_overlap = Some((d, area));
+        }
+    }
+    if let Some((d, _)) = best_overlap {
+        return Some(d.clone());
+    }
+
+    let cx = x + w.max(0.0) / 2.0;
+    let cy = y + h.max(0.0) / 2.0;
+    let mut nearest: Option<(&DisplayBoundsInfo, f64)> = None;
+    for d in displays {
+        let dcx = d.origin_x + d.width / 2.0;
+        let dcy = d.origin_y + d.height / 2.0;
+        let dist_sq = (cx - dcx).powi(2) + (cy - dcy).powi(2);
+        if nearest.is_none_or(|(_, best)| dist_sq < best) {
+            nearest = Some((d, dist_sq));
+        }
+    }
+    nearest
+        .map(|(d, _)| d.clone())
+        .or_else(|| displays.iter().find(|d| d.is_main).cloned())
+        .or_else(|| displays.first().cloned())
+}
+
+/// Validates and normalizes an external web URL for `ApplicationLauncher::open_url`.
+/// Strictly permits only `http://` and `https://` to prevent protocol / shell injection.
+pub fn validate_http_url(raw: &str) -> PlatformResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err(PlatformError::Internal(
+            "URL must be non-empty and at most 2048 characters".into(),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(PlatformError::Internal(
+            "URL must not contain whitespace or control characters".into(),
+        ));
+    }
+    let lower = trimmed.to_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err(PlatformError::Internal(
+            "Only http:// and https:// URLs are permitted".into(),
+        ));
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.starts_with('.') {
+        return Err(PlatformError::Internal(
+            "URL must contain a valid hostname".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct DisplayNormalizedCoord {
     pub display_id: String,
     pub nx: f64,
@@ -98,6 +194,8 @@ pub struct CapturedScreenFrame {
     pub base64_data: String,
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +239,8 @@ pub struct UiTreeSnapshot {
     pub nodes: Vec<UiTreeNode>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub web_text_excerpt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +268,8 @@ pub struct OcrScreenResult {
     pub blocks: Vec<OcrTextBlock>,
     pub latency_ms: u64,
     pub engine: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_id: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -280,6 +382,11 @@ pub trait ApplicationLauncher: Send + Sync {
     /// Launches a local desktop application safely without invoking a shell interpreter.
     fn launch_app(&self, app_name: &str) -> PlatformResult<()>;
 
+    /// Opens an `http://` or `https://` URL directly in the specified browser app
+    /// (or the OS default browser when `app_name` is `None`), immune to multi-monitor
+    /// focus shifts and IME composition issues.
+    fn open_url(&self, url: &str, app_name: Option<&str>) -> PlatformResult<()>;
+
     /// Dynamically discovers installed desktop applications (including localized display names)
     /// so the agent never guesses hard-coded app names.
     fn list_installed_apps(&self) -> PlatformResult<Vec<InstalledAppInfo>>;
@@ -290,15 +397,60 @@ pub trait ScreenPerceptionProvider: Send + Sync {
     /// strictly excluding Mingor's own windows.
     fn list_visible_windows(&self, max_count: usize) -> PlatformResult<Vec<DesktopWindowInfo>>;
 
+    /// Lists all active display bounds in the OS virtual desktop coordinate space.
+    fn list_displays(&self) -> Vec<DisplayBoundsInfo> {
+        Vec::new()
+    }
+
+    /// Resolves the logical bounds of a display identifier (`"main"` or `"display:<id>"`).
+    fn get_display_bounds(&self, display_id: &str) -> Option<DisplayBoundsInfo> {
+        let displays = self.list_displays();
+        if display_id.trim().is_empty() || display_id == "main" {
+            return displays
+                .iter()
+                .find(|d| d.is_main)
+                .cloned()
+                .or_else(|| displays.into_iter().next());
+        }
+        displays
+            .iter()
+            .find(|d| d.display_id == display_id)
+            .cloned()
+            .or_else(|| displays.iter().find(|d| d.is_main).cloned())
+    }
+
+    /// Resolves which display currently hosts the given target window (or the active external window).
+    fn resolve_display_for_target(&self, _target: Option<&ExternalWindowRef>) -> String {
+        "main".into()
+    }
+
     /// Captures a scaled JPEG snapshot of the active display on demand.
     /// Must fail cleanly with `PlatformError::PermissionDenied` when OS screen capture
     /// permission is not granted.
     fn capture_active_screen(&self, max_dimension_px: u32) -> PlatformResult<CapturedScreenFrame>;
 
+    /// Captures a scaled JPEG snapshot of the specified display (or the active external window's display).
+    fn capture_display_screen(
+        &self,
+        max_dimension_px: u32,
+        _display_id: Option<&str>,
+    ) -> PlatformResult<CapturedScreenFrame> {
+        self.capture_active_screen(max_dimension_px)
+    }
+
     /// Runs zero-Python OS-native OCR (macOS Vision.framework / Windows.Media.Ocr) over the
     /// active display, returning recognized text blocks with normalized (nx, ny) center coords
     /// so even text-only LLMs can accurately perceive and click any on-screen UI control.
     fn ocr_active_screen(&self, language: &str) -> PlatformResult<OcrScreenResult>;
+
+    /// Runs zero-Python OS-native OCR over the specified display (or the active external window's display).
+    fn ocr_display_screen(
+        &self,
+        language: &str,
+        _display_id: Option<&str>,
+    ) -> PlatformResult<OcrScreenResult> {
+        self.ocr_active_screen(language)
+    }
 }
 
 pub trait SpeechRecognizerProvider: Send + Sync {

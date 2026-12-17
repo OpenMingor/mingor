@@ -185,4 +185,31 @@ describe("@mingor/security-guard", () => {
     expect(res2.approved).toBe(false);
     expect(res2.reason).toBe("kill_switch");
   });
+
+  it("permits clean http/https URLs for desktop.open_url while blocking dangerous schemes", () => {
+    const guard = new ActionSecurityGuard();
+
+    const ok = guard.evaluate({
+      actionId: "open-url-1",
+      toolName: "desktop.open_url",
+      params: { url: "https://www.baidu.com", appName: "Google Chrome" },
+    });
+    expect(ok.riskLevel).toBe("read_only");
+    expect(ok.requiresApproval).toBe(false);
+
+    for (const badUrl of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "https://example.com\nrm -rf /",
+    ]) {
+      const blocked = guard.evaluate({
+        actionId: "open-url-bad",
+        toolName: "desktop.open_url",
+        params: { url: badUrl },
+      });
+      expect(blocked.riskLevel).toBe("forbidden");
+      expect(blocked.requiresApproval).toBe(false);
+    }
+  });
 });

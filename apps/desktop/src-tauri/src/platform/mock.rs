@@ -3,12 +3,12 @@ use ring::rand::{SecureRandom, SystemRandom};
 use std::sync::RwLock;
 
 use super::traits::{
-    AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
-    DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
-    InputController, InstalledAppInfo, MediaAction, MouseButton, OcrScreenResult, OcrTextBlock,
-    PermissionManager, PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor,
-    ScreenPerceptionProvider, SecretProtectionProvider, SpeechRecognizerProvider,
-    SpeechTranscriptionResult, UiTreeSnapshot,
+    validate_http_url, AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame,
+    DesktopPlatform, DesktopWindowInfo, DisplayBoundsInfo, DisplayNormalizedCoord,
+    ExternalWindowRef, FocusTracker, ForegroundAppInfo, InputController, InstalledAppInfo,
+    MediaAction, MouseButton, OcrScreenResult, OcrTextBlock, PermissionManager, PermissionStatus,
+    PlatformError, PlatformResult, PrivacyMonitor, ScreenPerceptionProvider,
+    SecretProtectionProvider, SpeechRecognizerProvider, SpeechTranscriptionResult, UiTreeSnapshot,
 };
 
 /// Headless cross-platform mock used in automated CI tests across macOS/Windows/Linux.
@@ -91,6 +91,7 @@ impl AccessibilityProvider for MockPlatform {
             target_app: target.app_name.clone(),
             nodes: Vec::new(),
             web_text_excerpt: String::new(),
+            display_id: "main".into(),
         })
     }
 }
@@ -161,6 +162,11 @@ impl ApplicationLauncher for MockPlatform {
         Ok(())
     }
 
+    fn open_url(&self, url: &str, _app_name: Option<&str>) -> PlatformResult<()> {
+        let _ = validate_http_url(url)?;
+        Ok(())
+    }
+
     fn list_installed_apps(&self) -> PlatformResult<Vec<InstalledAppInfo>> {
         Ok(vec![
             InstalledAppInfo {
@@ -180,6 +186,27 @@ impl ApplicationLauncher for MockPlatform {
 }
 
 impl ScreenPerceptionProvider for MockPlatform {
+    fn list_displays(&self) -> Vec<DisplayBoundsInfo> {
+        vec![
+            DisplayBoundsInfo {
+                display_id: "main".into(),
+                origin_x: 0.0,
+                origin_y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+                is_main: true,
+            },
+            DisplayBoundsInfo {
+                display_id: "display:2".into(),
+                origin_x: 1920.0,
+                origin_y: 0.0,
+                width: 2560.0,
+                height: 1440.0,
+                is_main: false,
+            },
+        ]
+    }
+
     fn list_visible_windows(&self, max_count: usize) -> PlatformResult<Vec<DesktopWindowInfo>> {
         let fg = self
             .foreground
@@ -213,6 +240,7 @@ impl ScreenPerceptionProvider for MockPlatform {
             }],
             latency_ms: 4,
             engine: "mock_ocr".into(),
+            display_id: "main".into(),
         })
     }
 }

@@ -77,6 +77,7 @@ const READ_ONLY_TOOLS = new Set([
   "desktop.ocr_screen",
   "desktop.focus_app",
   "desktop.launch_app",
+  "desktop.open_url",
   "desktop.scroll",
   "desktop.media_control",
   "desktop.clipboard_read",
@@ -183,6 +184,21 @@ export class ActionSecurityGuard {
               "Blocked access to sensitive credential or primary browser cookie store.",
           };
         }
+      }
+    }
+
+    if (action.toolName === "desktop.open_url") {
+      const targetUrl = String(action.params["url"] ?? "").trim();
+      const validHttp =
+        /^https?:\/\/[^\s\u0000-\u001f]+$/i.test(targetUrl) &&
+        targetUrl.length <= 2048;
+      if (!validHttp) {
+        return {
+          riskLevel: "forbidden",
+          requiresApproval: false,
+          blockedReason:
+            "Blocked desktop.open_url: only clean http:// or https:// web URLs are permitted.",
+        };
       }
     }
 

@@ -24,12 +24,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
 use super::traits::{
-    AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
-    DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
-    InputController, InstalledAppInfo, MediaAction, MouseButton, OcrScreenResult, OcrTextBlock,
-    PermissionManager, PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor,
-    ScreenPerceptionProvider, SecretProtectionProvider, SpeechRecognizerProvider,
-    SpeechTranscriptionResult, SystemPermissionCheck, UiTreeSnapshot,
+    select_display_for_rect, validate_http_url, AccessibilityProvider, ApplicationLauncher,
+    CapturedScreenFrame, DesktopPlatform, DesktopWindowInfo, DisplayBoundsInfo,
+    DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo, InputController,
+    InstalledAppInfo, MediaAction, MouseButton, OcrScreenResult, OcrTextBlock, PermissionManager,
+    PermissionStatus, PlatformError, PlatformResult, PrivacyMonitor, ScreenPerceptionProvider,
+    SecretProtectionProvider, SpeechRecognizerProvider, SpeechTranscriptionResult,
+    SystemPermissionCheck, UiTreeSnapshot,
 };
 
 #[cfg(target_os = "windows")]
@@ -37,12 +38,16 @@ mod native_win32 {
     use super::c_void;
 
     pub type Hwnd = *mut c_void;
+    pub type Hmonitor = *mut c_void;
+    pub type Hdc = *mut c_void;
     pub type Bool = i32;
     pub type Lparam = isize;
     pub type EnumWindowsProc = unsafe extern "system" fn(Hwnd, Lparam) -> Bool;
+    pub type MonitorEnumProc = unsafe extern "system" fn(Hmonitor, Hdc, *mut Rect, Lparam) -> Bool;
 
     pub const SM_CXSCREEN: i32 = 0;
     pub const SM_CYSCREEN: i32 = 1;
+    pub const MONITORINFOF_PRIMARY: u32 = 0x0000_0001;
 
     pub const INPUT_MOUSE: u32 = 0;
     pub const INPUT_KEYBOARD: u32 = 1;
@@ -71,6 +76,24 @@ mod native_win32 {
     pub struct Point {
         pub x: i32,
         pub y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct Rect {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct MonitorInfo {
+        pub cb_size: u32,
+        pub rc_monitor: Rect,
+        pub rc_work: Rect,
+        pub dw_flags: u32,
     }
 
     #[repr(C)]
@@ -117,6 +140,14 @@ mod native_win32 {
         pub fn GetWindowThreadProcessId(hwnd: Hwnd, lpdw_process_id: *mut u32) -> u32;
         pub fn IsWindowVisible(hwnd: Hwnd) -> Bool;
         pub fn EnumWindows(lp_enum_func: EnumWindowsProc, l_param: Lparam) -> Bool;
+        pub fn EnumDisplayMonitors(
+            hdc: Hdc,
+            lprc_clip: *const Rect,
+            lpfn_enum: MonitorEnumProc,
+            dw_data: Lparam,
+        ) -> Bool;
+        pub fn GetMonitorInfoW(h_monitor: Hmonitor, lpmi: *mut MonitorInfo) -> Bool;
+        pub fn GetWindowRect(hwnd: Hwnd, lp_rect: *mut Rect) -> Bool;
         pub fn GetSystemMetrics(n_index: i32) -> i32;
         pub fn SetCursorPos(x: i32, y: i32) -> Bool;
         pub fn GetCursorPos(lp_point: *mut Point) -> Bool;
@@ -478,16 +509,96 @@ impl PermissionManager for WindowsPlatform {
 }
 
 #[cfg(target_os = "windows")]
+unsafe extern "system" fn enum_monitors_cb(
+    h_monitor: native_win32::Hmonitor,
+    _hdc: native_win32::Hdc,
+    _rect: *mut native_win32::Rect,
+    lparam: native_win32::Lparam,
+) -> native_win32::Bool {
+    let out = &mut *(lparam as *mut Vec<DisplayBoundsInfo>);
+    let mut info = native_win32::MonitorInfo {
+        cb_size: size_of::<native_win32::MonitorInfo>() as u32,
+        rc_monitor: native_win32::Rect::default(),
+        rc_work: native_win32::Rect::default(),
+        dw_flags: 0,
+    };
+    if native_win32::GetMonitorInfoW(h_monitor, &mut info as *mut native_win32::MonitorInfo) != 0 {
+        let is_main = (info.dw_flags & native_win32::MONITORINFOF_PRIMARY) != 0;
+        let idx = out.len() + 1;
+        out.push(DisplayBoundsInfo {
+            display_id: if is_main {
+                "main".into()
+            } else {
+                format!("display:{idx}")
+            },
+            origin_x: f64::from(info.rc_monitor.left),
+            origin_y: f64::from(info.rc_monitor.top),
+            width: f64::from((info.rc_monitor.right - info.rc_monitor.left).max(1)),
+            height: f64::from((info.rc_monitor.bottom - info.rc_monitor.top).max(1)),
+            is_main,
+        });
+    }
+    1
+}
+
+#[cfg(target_os = "windows")]
+fn win32_list_displays() -> Vec<DisplayBoundsInfo> {
+    let mut out: Vec<DisplayBoundsInfo> = Vec::new();
+    unsafe {
+        native_win32::EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            enum_monitors_cb,
+            (&mut out as *mut Vec<DisplayBoundsInfo>) as native_win32::Lparam,
+        );
+    }
+    if out.is_empty() {
+        let w = unsafe { native_win32::GetSystemMetrics(native_win32::SM_CXSCREEN) }.max(1) as f64;
+        let h = unsafe { native_win32::GetSystemMetrics(native_win32::SM_CYSCREEN) }.max(1) as f64;
+        out.push(DisplayBoundsInfo {
+            display_id: "main".into(),
+            origin_x: 0.0,
+            origin_y: 0.0,
+            width: w,
+            height: h,
+            is_main: true,
+        });
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn win32_resolve_display(display_id: &str) -> DisplayBoundsInfo {
+    let displays = win32_list_displays();
+    let trimmed = display_id.trim();
+    if trimmed.is_empty() || trimmed == "main" {
+        return displays
+            .iter()
+            .find(|d| d.is_main)
+            .cloned()
+            .unwrap_or_else(|| displays[0].clone());
+    }
+    displays
+        .iter()
+        .find(|d| d.display_id == trimmed)
+        .cloned()
+        .or_else(|| displays.iter().find(|d| d.is_main).cloned())
+        .unwrap_or_else(|| displays[0].clone())
+}
+
+#[cfg(target_os = "windows")]
 impl AccessibilityProvider for WindowsPlatform {
     fn get_window_ui_tree(
         &self,
         target: &ExternalWindowRef,
         _max_depth: u8,
     ) -> PlatformResult<UiTreeSnapshot> {
+        let display_id = self.resolve_display_for_target(Some(target));
         Ok(UiTreeSnapshot {
             target_app: target.app_name.clone(),
             nodes: Vec::new(),
             web_text_excerpt: String::new(),
+            display_id,
         })
     }
 }
@@ -502,9 +613,9 @@ impl InputController for WindowsPlatform {
     ) -> PlatformResult<()> {
         use native_win32::*;
         coord.validate()?;
-        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as f64;
-        let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as f64;
-        let (x, y) = coord.to_logical_pixels(0.0, 0.0, screen_w, screen_h)?;
+        let disp = win32_resolve_display(&coord.display_id);
+        let (x, y) =
+            coord.to_logical_pixels(disp.origin_x, disp.origin_y, disp.width, disp.height)?;
 
         unsafe {
             SetCursorPos(x.round() as i32, y.round() as i32);
@@ -561,31 +672,72 @@ impl InputController for WindowsPlatform {
     fn type_text(&self, text: &str) -> PlatformResult<()> {
         use native_win32::*;
         let mut inputs: Vec<Input> = Vec::new();
-        for unit in text.encode_utf16() {
-            inputs.push(Input {
-                r#type: INPUT_KEYBOARD,
-                u: InputUnion {
-                    ki: KeybdInput {
-                        w_vk: 0,
-                        w_scan: unit,
-                        dw_flags: KEYEVENTF_UNICODE,
-                        time: 0,
-                        dw_extra_info: 0,
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\r' || ch == '\n' {
+                if ch == '\r' && chars.peek() == Some(&'\n') {
+                    let _ = chars.next();
+                }
+                for flags in [0u32, KEYEVENTF_KEYUP] {
+                    inputs.push(Input {
+                        r#type: INPUT_KEYBOARD,
+                        u: InputUnion {
+                            ki: KeybdInput {
+                                w_vk: 0x0D,
+                                w_scan: 0,
+                                dw_flags: flags,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    });
+                }
+                continue;
+            }
+            if ch == '\t' {
+                for flags in [0u32, KEYEVENTF_KEYUP] {
+                    inputs.push(Input {
+                        r#type: INPUT_KEYBOARD,
+                        u: InputUnion {
+                            ki: KeybdInput {
+                                w_vk: 0x09,
+                                w_scan: 0,
+                                dw_flags: flags,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    });
+                }
+                continue;
+            }
+            let mut buf = [0u16; 2];
+            for &unit in ch.encode_utf16(&mut buf) {
+                inputs.push(Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: 0,
+                            w_scan: unit,
+                            dw_flags: KEYEVENTF_UNICODE,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
                     },
-                },
-            });
-            inputs.push(Input {
-                r#type: INPUT_KEYBOARD,
-                u: InputUnion {
-                    ki: KeybdInput {
-                        w_vk: 0,
-                        w_scan: unit,
-                        dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                        time: 0,
-                        dw_extra_info: 0,
+                });
+                inputs.push(Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: 0,
+                            w_scan: unit,
+                            dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
                     },
-                },
-            });
+                });
+            }
         }
         if !inputs.is_empty() {
             unsafe {
@@ -680,9 +832,9 @@ impl InputController for WindowsPlatform {
         use native_win32::*;
         if let Some(c) = coord {
             c.validate()?;
-            let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as f64;
-            let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as f64;
-            let (x, y) = c.to_logical_pixels(0.0, 0.0, screen_w, screen_h)?;
+            let disp = win32_resolve_display(&c.display_id);
+            let (x, y) =
+                c.to_logical_pixels(disp.origin_x, disp.origin_y, disp.width, disp.height)?;
             unsafe {
                 SetCursorPos(x.round() as i32, y.round() as i32);
             }
@@ -867,6 +1019,32 @@ impl ApplicationLauncher for WindowsPlatform {
         })
     }
 
+    fn open_url(&self, url: &str, app_name: Option<&str>) -> PlatformResult<()> {
+        let safe_url = validate_http_url(url)?;
+        if let Some(raw_app) = app_name.map(str::trim).filter(|s| !s.is_empty()) {
+            let lower = raw_app.to_lowercase();
+            let browser_exe = match lower.as_str() {
+                "google chrome" | "chrome" | "谷歌浏览器" | "浏览器" | "chrome浏览器" => {
+                    Some("chrome.exe")
+                }
+                "edge" | "microsoft edge" => Some("msedge.exe"),
+                "firefox" | "mozilla firefox" | "火狐浏览器" => Some("firefox.exe"),
+                _ => None,
+            };
+            if let Some(exe) = browser_exe {
+                if Command::new(exe).arg(&safe_url).spawn().is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", &safe_url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| PlatformError::Internal(format!("failed opening URL on Windows: {e}")))
+    }
+
     fn list_installed_apps(&self) -> PlatformResult<Vec<InstalledAppInfo>> {
         let mut out: Vec<InstalledAppInfo> = Vec::new();
         let mut roots: Vec<PathBuf> = Vec::new();
@@ -930,23 +1108,84 @@ impl ScreenPerceptionProvider for WindowsPlatform {
         Ok(state.windows)
     }
 
+    fn list_displays(&self) -> Vec<DisplayBoundsInfo> {
+        win32_list_displays()
+    }
+
+    fn resolve_display_for_target(&self, target: Option<&ExternalWindowRef>) -> String {
+        let displays = win32_list_displays();
+        let mut hwnd = std::ptr::null_mut();
+        if let Some(t) = target {
+            let mut state = FocusSearchState {
+                target_pid: t.pid,
+                target_name_lower: t.app_name.trim().to_lowercase(),
+                found: std::ptr::null_mut(),
+            };
+            unsafe {
+                native_win32::EnumWindows(
+                    find_focus_hwnd_cb,
+                    (&mut state as *mut FocusSearchState) as native_win32::Lparam,
+                );
+            }
+            hwnd = state.found;
+        }
+        if hwnd.is_null() {
+            hwnd = unsafe { native_win32::GetForegroundWindow() };
+        }
+        if !hwnd.is_null() {
+            let mut rect = native_win32::Rect::default();
+            if unsafe { native_win32::GetWindowRect(hwnd, &mut rect as *mut native_win32::Rect) }
+                != 0
+            {
+                if let Some(hit) = select_display_for_rect(
+                    &displays,
+                    f64::from(rect.left),
+                    f64::from(rect.top),
+                    f64::from((rect.right - rect.left).max(1)),
+                    f64::from((rect.bottom - rect.top).max(1)),
+                ) {
+                    return hit.display_id;
+                }
+            }
+        }
+        "main".into()
+    }
+
     fn capture_active_screen(&self, _max_dimension_px: u32) -> PlatformResult<CapturedScreenFrame> {
         Err(PlatformError::PermissionDenied(
             "windows_screen_capture_not_enabled".into(),
         ))
     }
 
-    fn ocr_active_screen(&self, _language: &str) -> PlatformResult<OcrScreenResult> {
+    fn ocr_active_screen(&self, language: &str) -> PlatformResult<OcrScreenResult> {
+        self.ocr_display_screen(language, None)
+    }
+
+    fn ocr_display_screen(
+        &self,
+        _language: &str,
+        display_id: Option<&str>,
+    ) -> PlatformResult<OcrScreenResult> {
         let started = Instant::now();
+        let target_did = display_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| self.resolve_display_for_target(None));
+        let disp = win32_resolve_display(&target_did);
+
         let script = r#"
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
-$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+$ox = [int]$env:MINGOR_OCR_X
+$oy = [int]$env:MINGOR_OCR_Y
+$ow = [Math]::Max(1, [int]$env:MINGOR_OCR_W)
+$oh = [Math]::Max(1, [int]$env:MINGOR_OCR_H)
+$bmp = New-Object System.Drawing.Bitmap($ow, $oh)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+$g.CopyFromScreen((New-Object System.Drawing.Point($ox, $oy)), [System.Drawing.Point]::Empty, (New-Object System.Drawing.Size($ow, $oh)))
 $tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "mingor-win-ocr-" + [guid]::NewGuid().ToString("N") + ".png")
 $bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose(); $bmp.Dispose()
@@ -969,8 +1208,8 @@ try {
     $w0 = $line.Words | Select-Object -First 1
     $w1 = $line.Words | Select-Object -Last 1
     if ($w0 -and $w1) {
-      $cx = (($w0.BoundingRect.X + $w1.BoundingRect.X + $w1.BoundingRect.Width) / 2.0) / [Math]::Max(1, $bounds.Width)
-      $cy = ($w0.BoundingRect.Y + $w0.BoundingRect.Height / 2.0) / [Math]::Max(1, $bounds.Height)
+      $cx = (($w0.BoundingRect.X + $w1.BoundingRect.X + $w1.BoundingRect.Width) / 2.0) / [Math]::Max(1, $ow)
+      $cy = ($w0.BoundingRect.Y + $w0.BoundingRect.Height / 2.0) / [Math]::Max(1, $oh)
       $items += @{ text = $line.Text; confidence = 0.9; nx = [Math]::Round($cx, 4); ny = [Math]::Round($cy, 4) }
     }
   }
@@ -988,6 +1227,16 @@ try {
                 "-Command",
                 script,
             ])
+            .env("MINGOR_OCR_X", (disp.origin_x.round() as i32).to_string())
+            .env("MINGOR_OCR_Y", (disp.origin_y.round() as i32).to_string())
+            .env(
+                "MINGOR_OCR_W",
+                (disp.width.round().max(1.0) as i32).to_string(),
+            )
+            .env(
+                "MINGOR_OCR_H",
+                (disp.height.round().max(1.0) as i32).to_string(),
+            )
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| PlatformError::Internal(format!("Windows OCR invocation failed: {e}")))?;
@@ -1022,7 +1271,7 @@ try {
                     text: r.text,
                     confidence: r.confidence,
                     bounds: DisplayNormalizedCoord {
-                        display_id: "main".into(),
+                        display_id: disp.display_id.clone(),
                         nx: r.nx.clamp(0.0, 1.0),
                         ny: r.ny.clamp(0.0, 1.0),
                     },
@@ -1030,6 +1279,7 @@ try {
                 .collect(),
             latency_ms: started.elapsed().as_millis() as u64,
             engine: "windows_media_ocr".into(),
+            display_id: disp.display_id,
         })
     }
 }

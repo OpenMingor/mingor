@@ -76,6 +76,40 @@ pub struct AppRuntimeState {
     pub active_turn_gen: Arc<AtomicU64>,
 }
 
+fn find_tauri_monitor_for_display_id(
+    app: &AppHandle,
+    win: &tauri::WebviewWindow,
+    display_id: Option<&str>,
+) -> Option<tauri::Monitor> {
+    let target_id = display_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(did) = target_id {
+        if did != "main" {
+            let state = app.state::<AppRuntimeState>();
+            if let Some(bounds) = state.platform.get_display_bounds(did) {
+                if let Ok(monitors) = win.available_monitors() {
+                    let mut best: Option<(tauri::Monitor, f64)> = None;
+                    for m in monitors {
+                        let sf = m.scale_factor().max(0.5);
+                        let mx = m.position().x as f64 / sf;
+                        let my = m.position().y as f64 / sf;
+                        let mw = m.size().width as f64 / sf;
+                        let mh = m.size().height as f64 / sf;
+                        let dist = (mx - bounds.origin_x).hypot(my - bounds.origin_y)
+                            + ((mw - bounds.width).abs() + (mh - bounds.height).abs()) * 0.25;
+                        if best.as_ref().is_none_or(|(_, b)| dist < *b) {
+                            best = Some((m, dist));
+                        }
+                    }
+                    if let Some((matched, _)) = best {
+                        return Some(matched);
+                    }
+                }
+            }
+        }
+    }
+    win.primary_monitor().ok().flatten()
+}
+
 fn dispatch_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>, event: ActionOverlayEvent) {
     if event.kind == "clear" {
         hide_action_overlay(app, hide_gen);
@@ -90,9 +124,11 @@ fn dispatch_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>, event: Ac
         let Some(win) = app_main.get_webview_window("action-overlay") else {
             return;
         };
-        // Align strictly to primary monitor physical bounds so DisplayNormalizedCoord
-        // (nx, ny in [0, 1]) maps 1:1 on Retina / high-DPI displays.
-        if let Ok(Some(mon)) = win.primary_monitor() {
+        // Align strictly to the target display's physical bounds (supports both primary
+        // and secondary monitors in multi-display setups) so DisplayNormalizedCoord maps 1:1.
+        if let Some(mon) =
+            find_tauri_monitor_for_display_id(&app_main, &win, evt_for_main.display_id.as_deref())
+        {
             let pos = mon.position();
             let sz = mon.size();
             let _ = win.set_position(Position::Physical(PhysicalPosition::new(pos.x, pos.y)));
@@ -130,6 +166,7 @@ fn hide_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>) {
             let clear_evt = ActionOverlayEvent {
                 id: next_overlay_id("clear"),
                 kind: "clear".into(),
+                display_id: None,
                 nx: None,
                 ny: None,
                 label: String::new(),
@@ -182,8 +219,14 @@ fn show_ambient_stage_window(
         if only_if_visible && !win.is_visible().unwrap_or(false) {
             return;
         }
-        let scale = win.scale_factor().unwrap_or(1.0);
-        let (mon_x, mon_y, mon_w, mon_h) = if let Ok(Some(mon)) = win.primary_monitor() {
+        // Follow the monitor where the user's floating Orb lives (falls back to primary monitor)
+        // and use that monitor's own scale factor for accurate mixed-DPI multi-monitor placement.
+        let target_mon = app_main
+            .get_webview_window("orb")
+            .and_then(|orb| orb.current_monitor().ok().flatten())
+            .or_else(|| win.primary_monitor().ok().flatten());
+        let (mon_x, mon_y, mon_w, mon_h) = if let Some(mon) = target_mon {
+            let scale = mon.scale_factor().max(0.5);
             let p = mon.position();
             let s = mon.size();
             (
@@ -699,6 +742,7 @@ async fn preview_action_overlay(
             ActionOverlayEvent {
                 id: next_overlay_id("demo-inspect"),
                 kind: "inspect".into(),
+                display_id: None,
                 nx: None,
                 ny: None,
                 label: "Mingor Visual Overlay".into(),
@@ -718,6 +762,7 @@ async fn preview_action_overlay(
             ActionOverlayEvent {
                 id: next_overlay_id("demo-click"),
                 kind: "click".into(),
+                display_id: None,
                 nx: Some(0.52),
                 ny: Some(0.46),
                 label: "Click".into(),
@@ -737,6 +782,7 @@ async fn preview_action_overlay(
             ActionOverlayEvent {
                 id: next_overlay_id("demo-hotkey"),
                 kind: "hotkey".into(),
+                display_id: None,
                 nx: None,
                 ny: None,
                 label: "⌘ + N".into(),
@@ -2285,6 +2331,7 @@ pub fn run() {
                 on_overlay_event: Some(Arc::new(move |evt| {
                     dispatch_action_overlay(&overlay_app_handle, &overlay_gen_cb, evt);
                 })),
+                last_perceived_display_id: RwLock::new("main".into()),
             });
             tauri::async_runtime::spawn(async move {
                 if let Ok(url) = spawn_host_bridge(bridge_ctx_clone).await {
