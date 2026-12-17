@@ -1720,10 +1720,12 @@ describe("@mingor/agent-core", () => {
           })}\n\n`,
         );
       } else {
+        // Model emits a short meta-confirmation after hud_present — must NOT overwrite
+        // the custom emerald subtitle / 4200ms autoDismiss presentation.
         res.write(
           `data: ${JSON.stringify({
             type: "response.output_text.delta",
-            delta: "已为你打开网易云音乐并开始播放。",
+            delta: "已按要求在屏幕上显示。",
           })}\n\n`,
         );
       }
@@ -1770,6 +1772,8 @@ describe("@mingor/agent-core", () => {
     expect(sse).toContain('"type":"stage_present"');
     expect(sse).toContain('"style":"subtitle"');
     expect(sse).toContain('"durationMs":4200');
+    // Must emit exactly ONE stage_present (no overwrite by trailing confirmation text)
+    expect(sse.match(/"type":"stage_present"/g)?.length).toBe(1);
   });
 
   it("omits desktop_screenshot for explicit text-only models while keeping desktop_ocr_screen and Tool-First tools", async () => {

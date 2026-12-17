@@ -127,9 +127,16 @@ export async function hideDesktopWindow(
 export async function showAmbientStage(
   position: "bottom" | "center" | "top" = "bottom",
   focus = false,
+  clickThrough = false,
+  heightPx?: number,
 ): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke("show_ambient_stage", { position, focus });
+  await invoke("show_ambient_stage", {
+    position,
+    focus,
+    clickThrough,
+    heightPx,
+  });
 }
 
 export async function hideAmbientStage(): Promise<void> {

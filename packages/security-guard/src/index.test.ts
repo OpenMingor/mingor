@@ -104,6 +104,30 @@ describe("@mingor/security-guard", () => {
     });
     expect(clickRes.riskLevel).toBe("mutating");
     expect(clickRes.approvalRequest?.hardConfirm).toBe(false);
+
+    // Read-only HUD / OCR mentioning payment text must NOT be falsely blocked as forbidden
+    const hudWarnRes = guard.evaluate({
+      actionId: "act-hud-warn",
+      toolName: "hud.present",
+      params: { content: "注意：当前页面包含「确认付款」按钮，请手动核对后再操作。" },
+    });
+    expect(hudWarnRes.riskLevel).toBe("read_only");
+    expect(hudWarnRes.requiresApproval).toBe(false);
+
+    const ocrRes = guard.evaluate({
+      actionId: "act-ocr-query",
+      toolName: "desktop.ocr_screen",
+      params: { query: "转账" },
+    });
+    expect(ocrRes.riskLevel).toBe("read_only");
+
+    // Read-only MCP query tool containing "post" must NOT trigger hardConfirm
+    const mcpReadPost = guard.evaluate({
+      actionId: "act-mcp-read-post",
+      toolName: "mcp.blog.get_post",
+      params: { id: "42" },
+    });
+    expect(mcpReadPost.approvalRequest?.hardConfirm).toBe(false);
   });
 
   it("trips circuit breaker on stagnation loops and token budget overflow", () => {

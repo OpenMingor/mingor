@@ -2518,6 +2518,25 @@ pre,
   transition: opacity 0.22s ease, transform 0.22s ease;
 }
 
+.ambient-stage-root.pos-top {
+  justify-content: flex-start;
+}
+
+.ambient-stage-root.pos-center {
+  justify-content: center;
+}
+
+.ambient-stage-root.pos-bottom {
+  justify-content: flex-end;
+}
+
+.ambient-stage-measure-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
 .ambient-stage-root.fading-out {
   opacity: 0;
   transform: translateY(10px);

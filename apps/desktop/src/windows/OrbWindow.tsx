@@ -472,6 +472,7 @@ export function OrbWindow(): React.ReactElement {
           steeringSessionRef.current = false;
           setOrbState(isTaskBusyRef.current ? "acting" : "idle");
           setProcessLine("");
+          void emitAmbientVoiceSubtitle("", false);
           setHudMeta(curT.nativeAudioReadyTitle);
           setHudText(curT.nativeAudioReadyBody(secs));
           setShowHud(true);
@@ -480,6 +481,7 @@ export function OrbWindow(): React.ReactElement {
           steeringSessionRef.current = false;
           setOrbState(isTaskBusyRef.current ? "acting" : "idle");
           setProcessLine("");
+          void emitAmbientVoiceSubtitle("", false);
           if (!message.trim()) return;
           setHudMeta(msgRef.current.orb.voiceTipTitle);
           setHudText(message);
@@ -489,6 +491,7 @@ export function OrbWindow(): React.ReactElement {
           steeringSessionRef.current = false;
           setOrbState(isTaskBusyRef.current ? "acting" : "idle");
           setProcessLine("");
+          void emitAmbientVoiceSubtitle("", false);
           setHudMeta(msgRef.current.orb.voiceTipTitle);
           setHudText(message);
           setShowHud(true);
@@ -504,9 +507,14 @@ export function OrbWindow(): React.ReactElement {
       // Keep the single-line pill alive while native STT finishes transcribing
       // so the orb window doesn't visibly collapse and re-expand 20ms later.
       if (mic.isTranscribing()) {
-        setProcessLine("🎤 ...");
+        if (configRef.current.hudDisplayMode === "ambient_canvas") {
+          void emitAmbientVoiceSubtitle("🎤 ...", true);
+        } else {
+          setProcessLine("🎤 ...");
+        }
       } else if (orbStateRef.current === "listening") {
         setOrbState(isTaskBusyRef.current ? "acting" : "idle");
+        void emitAmbientVoiceSubtitle("", false);
         if (!isTaskBusyRef.current) {
           setProcessLine("");
         }

@@ -1488,7 +1488,16 @@ export class AutonomousAgentLoop {
           finalText = lastPresentedContent;
         }
         if (finalText.length > 0) {
-          if (!explicitStagePresented || finalText !== lastPresentedContent) {
+          // Never overwrite an explicit `hud_present` directive with a trailing
+          // meta-acknowledgement (e.g. "已显示。" / "Displayed.") so the Agent's
+          // custom style, color, fontScale, and autoDismiss timer stay intact.
+          const isMetaAckAfterHud =
+            explicitStagePresented &&
+            (finalText.length <= 120 ||
+              /^(?:已(?:按要求|为你|在屏幕)?(?:显示|呈现|展示|完成)|displayed|presented|shown|done)/i.test(
+                finalText,
+              ));
+          if (!explicitStagePresented || (!isMetaAckAfterHud && finalText !== lastPresentedContent)) {
             emit({
               type: "stage_present",
               turnId: turn.turnId,
@@ -1787,7 +1796,7 @@ export class AutonomousAgentLoop {
         async (p) => {
           const directive = normalizeHudPresentation(p, "");
           onStagePresent?.(directive);
-          return `Presented on ambient stage (${directive.style}/${directive.tone}, autoDismiss=${directive.autoDismiss}, durationMs=${directive.durationMs}).`;
+          return `Presented on ambient stage (${directive.style}/${directive.tone}, autoDismiss=${directive.autoDismiss}, durationMs=${directive.durationMs}). Do NOT repeat the message; finish with an empty reply or a minimal confirmation.`;
         },
         execCtx,
       );

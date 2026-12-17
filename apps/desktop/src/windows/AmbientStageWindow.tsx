@@ -98,6 +98,13 @@ export function AmbientStageWindow(): React.ReactElement {
   const stagePresentedThisTurnRef = useRef<boolean>(false);
   const activeTurnIdRef = useRef<string | null>(null);
   const fadeTimerRef = useRef<number | null>(null);
+  const contentMeasureRef = useRef<HTMLDivElement | null>(null);
+  const pendingApprovalRef = useRef<PendingStageApproval | null>(pendingApproval);
+  pendingApprovalRef.current = pendingApproval;
+  const presentationRef = useRef<AmbientStageDirective | null>(presentation);
+  presentationRef.current = presentation;
+  const narrationRef = useRef(narration);
+  narrationRef.current = narration;
 
   const clearFadeTimer = useCallback(() => {
     if (fadeTimerRef.current !== null) {
@@ -146,7 +153,17 @@ export function AmbientStageWindow(): React.ReactElement {
       .catch(() => {});
 
     const cleanups: Array<() => void> = [
-      subscribeAsync(() => listenConfigUpdated((cfg) => setConfig(cfg))),
+      subscribeAsync(() =>
+        listenConfigUpdated((cfg) => {
+          setConfig(cfg);
+          if (
+            cfg.hudDisplayMode === "compact_bubble" &&
+            !pendingApprovalRef.current?.hardConfirm
+          ) {
+            dismissStage();
+          }
+        }),
+      ),
       subscribeAsync(() =>
         listenAmbientVoiceSubtitle(({ text, active }) => {
           if (configRef.current.hudDisplayMode !== "ambient_canvas") return;
@@ -157,6 +174,9 @@ export function AmbientStageWindow(): React.ReactElement {
             setNarration({ text: text.trim(), tone: "aurora", kind: "voice" });
           } else if (!active) {
             setNarration((prev) => (prev?.kind === "voice" ? null : prev));
+            if (!presentationRef.current && !pendingApprovalRef.current) {
+              void hideAmbientStage();
+            }
           }
         }),
       ),
@@ -178,7 +198,7 @@ export function AmbientStageWindow(): React.ReactElement {
             autoDismiss: true,
           });
           setRemainingMs(4800);
-          void showAmbientStage("bottom", false);
+          void showAmbientStage("bottom", false, false, 200);
         }),
       ),
       subscribeAsync(() =>
@@ -243,7 +263,7 @@ export function AmbientStageWindow(): React.ReactElement {
               summary: evt.summary,
               hardConfirm: Boolean(evt.hardConfirm),
             });
-            void showAmbientStage("center", true);
+            void showAmbientStage("center", true, false, 330);
           } else if (evt.type === "stage_present") {
             clearFadeTimer();
             setFadingOut(false);
@@ -254,7 +274,12 @@ export function AmbientStageWindow(): React.ReactElement {
             setRemainingMs(
               evt.presentation.autoDismiss ? evt.presentation.durationMs : 0,
             );
-            void showAmbientStage(evt.presentation.position ?? "bottom", false);
+            void showAmbientStage(
+              evt.presentation.position ?? "bottom",
+              false,
+              false,
+              220,
+            );
           } else if (evt.type === "delta") {
             if (activeTurnIdRef.current && evt.turnId !== activeTurnIdRef.current) {
               activeTurnIdRef.current = evt.turnId;
@@ -286,9 +311,10 @@ export function AmbientStageWindow(): React.ReactElement {
                   autoDismiss: true,
                 });
                 setRemainingMs(dur);
-                void showAmbientStage("bottom", false);
-              } else if (!pendingApproval) {
+                void showAmbientStage("bottom", false, false, 220);
+              } else if (!pendingApprovalRef.current) {
                 setNarration(null);
+                void hideAmbientStage();
               }
             }
           } else if (evt.type === "error") {
@@ -307,7 +333,7 @@ export function AmbientStageWindow(): React.ReactElement {
               autoDismiss: false,
             });
             setRemainingMs(0);
-            void showAmbientStage("bottom", false);
+            void showAmbientStage("bottom", false, false, 220);
           }
         }),
       ),
@@ -318,7 +344,47 @@ export function AmbientStageWindow(): React.ReactElement {
       clearFadeTimer();
       for (const cleanup of cleanups) cleanup();
     };
-  }, [clearFadeTimer, pendingApproval]);
+  }, [clearFadeTimer, dismissStage]);
+
+  // Dynamically fit the frameless window height to the actual rendered card so
+  // empty transparent space never blocks mouse clicks on apps underneath.
+  const isNarrationOnly = Boolean(narration) && !presentation && !pendingApproval;
+  const activePosition: "bottom" | "center" | "top" = pendingApproval
+    ? "center"
+    : (presentation?.position ?? "bottom");
+
+  useEffect(() => {
+    const el = contentMeasureRef.current;
+    if (!el || (!pendingApproval && !presentation && !narration)) return;
+    let rafId = 0;
+    let lastSentH = -1;
+    let lastSentMode = "";
+    const syncSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 4) return;
+      const desiredH = Math.max(76, Math.min(436, Math.ceil(rect.height) + 28));
+      const modeKey = `${activePosition}:${isNarrationOnly ? 1 : 0}:${pendingApproval ? 1 : 0}`;
+      if (Math.abs(desiredH - lastSentH) < 4 && modeKey === lastSentMode) return;
+      lastSentH = desiredH;
+      lastSentMode = modeKey;
+      void showAmbientStage(
+        activePosition,
+        Boolean(pendingApproval),
+        isNarrationOnly,
+        desiredH,
+      );
+    };
+    const ro = new ResizeObserver(() => {
+      window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(syncSize);
+    });
+    ro.observe(el);
+    rafId = window.requestAnimationFrame(syncSize);
+    return () => {
+      ro.disconnect();
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [activePosition, isNarrationOnly, pendingApproval, presentation, narration, traceOpen]);
 
   // Smooth auto-dismiss countdown (automatically pauses on hover, pin, trace open, or typing)
   const pauseTimer =
@@ -411,11 +477,12 @@ export function AmbientStageWindow(): React.ReactElement {
 
   return (
     <div
-      className={`ambient-stage-root ${fadingOut ? "fading-out" : ""}`}
+      className={`ambient-stage-root pos-${activePosition} ${fadingOut ? "fading-out" : ""}`}
       style={{ "--stage-accent": accentColor } as React.CSSProperties}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
+      <div ref={contentMeasureRef} className="ambient-stage-measure-wrap">
       {/* 1. High-Priority Unforgeable Confirmation Bar (especially hardConfirm external actions) */}
       {pendingApproval && (
         <div
@@ -618,6 +685,7 @@ export function AmbientStageWindow(): React.ReactElement {
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

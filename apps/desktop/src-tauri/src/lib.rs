@@ -148,7 +148,13 @@ fn hide_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>) {
 const AMBIENT_STAGE_W: f64 = 780.0;
 const AMBIENT_STAGE_H: f64 = 440.0;
 
-fn show_ambient_stage_window(app: &AppHandle, position: &str, focus: bool) {
+fn show_ambient_stage_window(
+    app: &AppHandle,
+    position: &str,
+    focus: bool,
+    click_through: bool,
+    height_px: Option<f64>,
+) {
     let pos_owned = position.to_string();
     let app_main = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -169,7 +175,8 @@ fn show_ambient_stage_window(app: &AppHandle, position: &str, focus: bool) {
             (0.0, 0.0, 1440.0, 900.0)
         };
         let stage_w = AMBIENT_STAGE_W.min((mon_w - 48.0).max(520.0));
-        let stage_h = AMBIENT_STAGE_H.min((mon_h - 96.0).max(320.0));
+        let max_h = AMBIENT_STAGE_H.min((mon_h - 96.0).max(240.0));
+        let stage_h = height_px.unwrap_or(max_h).clamp(72.0, max_h);
         let target_x = mon_x + ((mon_w - stage_w) / 2.0).max(16.0);
         let target_y = match pos_owned.as_str() {
             "top" => mon_y + 56.0,
@@ -177,11 +184,13 @@ fn show_ambient_stage_window(app: &AppHandle, position: &str, focus: bool) {
             _ => mon_y + (mon_h - stage_h - 48.0).max(48.0),
         };
         let _ = win.set_shadow(false);
+        let _ = win.set_ignore_cursor_events(click_through);
+        let _ = win.set_focusable(!click_through);
         let _ = win.set_size(Size::Logical(LogicalSize::new(stage_w, stage_h)));
         let _ = win.set_position(Position::Logical(LogicalPosition::new(target_x, target_y)));
         let _ = win.set_visible_on_all_workspaces(true);
         let _ = win.show();
-        if focus {
+        if focus && !click_through {
             let _ = win.set_focus();
         }
     });
@@ -814,11 +823,15 @@ fn show_ambient_stage(
     app: AppHandle,
     position: Option<String>,
     focus: Option<bool>,
+    click_through: Option<bool>,
+    height_px: Option<f64>,
 ) -> Result<(), String> {
     show_ambient_stage_window(
         &app,
         position.as_deref().unwrap_or("bottom"),
         focus.unwrap_or(false),
+        click_through.unwrap_or(false),
+        height_px,
     );
     Ok(())
 }
@@ -842,7 +855,8 @@ fn emit_ambient_voice_subtitle(
         .map(|c| c.hud_display_mode == "ambient_canvas")
         .unwrap_or(true);
     if use_canvas && active && !text.trim().is_empty() {
-        show_ambient_stage_window(&app, "bottom", false);
+        // Live voice subtitles stay strictly click-through and compact so user/OS clicks pass unobstructed
+        show_ambient_stage_window(&app, "bottom", false, true, Some(84.0));
     }
     let _ = app.emit(
         "mingor://ambient-voice-subtitle",
@@ -1574,12 +1588,14 @@ fn handle_stream_side_effects(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if use_ambient_canvas || hard_confirm {
-                show_ambient_stage_window(app, "center", true);
+                show_ambient_stage_window(app, "center", true, false, Some(330.0));
             }
         }
         "stage_narration" => {
             if use_ambient_canvas {
-                show_ambient_stage_window(app, "bottom", false);
+                // Keep live execution narration strictly click-through and compact so
+                // desktop_click / desktop_scroll NEVER hit our own overlay window!
+                show_ambient_stage_window(app, "bottom", false, true, Some(84.0));
             }
         }
         "stage_present" => {
@@ -1589,12 +1605,12 @@ fn handle_stream_side_effects(
                     .and_then(|p| p.get("position"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("bottom");
-                show_ambient_stage_window(app, pos, false);
+                show_ambient_stage_window(app, pos, false, false, Some(220.0));
             }
         }
         "error" => {
             if use_ambient_canvas {
-                show_ambient_stage_window(app, "bottom", false);
+                show_ambient_stage_window(app, "bottom", false, false, Some(220.0));
             }
         }
         "tool_call" => {
@@ -1603,6 +1619,21 @@ fn handle_stream_side_effects(
                 .get("toolName")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            if use_ambient_canvas
+                && (tool_name == "desktop.click"
+                    || tool_name == "desktop.scroll"
+                    || tool_name == "desktop.type"
+                    || tool_name == "desktop.hotkey")
+            {
+                // Ensure ambient-stage is strictly click-through before injecting OS mouse/key input
+                let app_ct = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(w) = app_ct.get_webview_window("ambient-stage") {
+                        let _ = w.set_ignore_cursor_events(true);
+                        let _ = w.set_focusable(false);
+                    }
+                });
+            }
             if tool_name.starts_with("browser.") {
                 ensure_pip_stream_pump(
                     app.clone(),

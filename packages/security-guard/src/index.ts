@@ -107,7 +107,10 @@ const HARD_CONFIRM_TOOLS = new Set([
 ]);
 
 const HARD_CONFIRM_TOOL_NAME_PATTERN =
-  /(send[_.-]?(?:e?mail|message|msg|chat|dm|sms)|delete|remove|drop|publish|post[_.-]?|transfer)/i;
+  /(?:^|[._-])(?:send[_.-]?(?:e?mail|message|msg|chat|dm|sms)|delete|remove|drop|publish|post(?:[_.-](?:message|comment|tweet|article|status))?|transfer)(?:[._-]|$)/i;
+
+const READ_ONLY_MCP_PREFIX_PATTERN =
+  /^mcp\.[^.]+\.(?:get|list|read|search|find|fetch|query|describe|inspect)[._-]/i;
 
 const HARD_CONFIRM_SHELL_PATTERN =
   /(\bmail\b.*\bsend\b|\bsendmail\b|\brm\s+|\btrash\b|tell\s+application\s+["'](?:mail|messages|wechat)["'][\s\S]*\bsend\b)/i;
@@ -183,6 +186,16 @@ export class ActionSecurityGuard {
       }
     }
 
+    // Level 1 Read-only safe operations (checked AFTER sensitive path & shell red lines,
+    // so read-only perception/HUD tools like `desktop.ocr_screen` or `hud.present` are
+    // never falsely blocked just because screen text mentions "确认付款" or "转账").
+    if (READ_ONLY_TOOLS.has(action.toolName)) {
+      return {
+        riskLevel: "read_only",
+        requiresApproval: false,
+      };
+    }
+
     for (const pattern of PAYMENT_OR_DESTRUCTIVE_KEYWORDS) {
       if (pattern.test(serializedAll)) {
         return {
@@ -194,22 +207,16 @@ export class ActionSecurityGuard {
       }
     }
 
-    // Level 1 Read-only safe operations
-    if (READ_ONLY_TOOLS.has(action.toolName)) {
-      return {
-        riskLevel: "read_only",
-        requiresApproval: false,
-      };
-    }
-
     // Level 2 Mutating or unknown external tool -> require approval with raw mechanical params
     const riskLevel: ActionRiskLevel = MUTATING_TOOLS.has(action.toolName)
       ? "mutating"
       : "mutating";
 
+    const isReadOnlyMcpQuery = READ_ONLY_MCP_PREFIX_PATTERN.test(action.toolName);
     const isHardConfirm =
       HARD_CONFIRM_TOOLS.has(action.toolName) ||
-      HARD_CONFIRM_TOOL_NAME_PATTERN.test(action.toolName) ||
+      (!isReadOnlyMcpQuery &&
+        HARD_CONFIRM_TOOL_NAME_PATTERN.test(action.toolName)) ||
       (action.toolName === "shell.exec" &&
         HARD_CONFIRM_SHELL_PATTERN.test(
           reconstructShellCommand(action.params, rawParams, serializedAll),

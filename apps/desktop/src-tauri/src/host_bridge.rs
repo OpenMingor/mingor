@@ -734,7 +734,18 @@ pub fn execute_host_action(
             }
             let ms = req.duration_ms.unwrap_or(800).clamp(100, 5000);
             if ctx.platform.platform_name() != "mock" {
-                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let mut elapsed = 0u64;
+                while elapsed < ms {
+                    if ctx.kill_switch.is_locked() {
+                        return HostDesktopActionResponse::err_text(
+                            "kill_switch",
+                            PlatformError::KillSwitchEngaged.to_string(),
+                        );
+                    }
+                    let slice = (ms - elapsed).min(100);
+                    std::thread::sleep(std::time::Duration::from_millis(slice));
+                    elapsed += slice;
+                }
             }
             HostDesktopActionResponse::ok_text(format!("Waited {ms}ms for UI to settle."))
         }
