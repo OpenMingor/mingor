@@ -13,6 +13,40 @@ import type { ApprovalRequest } from "@mingor/shared";
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Safely splits a command line string into argv tokens respecting single/double quotes
+ * without ever spawning an intermediate shell interpreter.
+ */
+function splitArgvSafe(raw: string): string[] {
+  const tokens: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else if (ch === "\\" && quote === '"' && i + 1 < raw.length) {
+        cur += raw[i + 1]!;
+        i += 1;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        tokens.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.length > 0) tokens.push(cur);
+  return tokens;
+}
+
 export interface ToolExecutionContext {
   turnId?: string;
   onApprovalRequired?: (request: ApprovalRequest) => void;
@@ -77,11 +111,11 @@ export class GuardedToolExecutor {
     }
 
     let decision: ToolExecutionOutcome["decision"] = "auto_allowed";
-    if (
+    const mustAskUser =
       evalRes.requiresApproval &&
       evalRes.approvalRequest &&
-      !ctx.autoAllowMutating
-    ) {
+      (!ctx.autoAllowMutating || Boolean(evalRes.approvalRequest.hardConfirm));
+    if (mustAskUser && evalRes.approvalRequest) {
       const approvalPromise = this.approvalGate.requestApproval(
         evalRes.approvalRequest,
         ctx.approvalTimeoutMs ?? 60_000,
@@ -164,10 +198,15 @@ export class GuardedToolExecutor {
             return `Deleted file ${target}`;
           }
           case "shell.exec": {
-            const program = String(p["program"] ?? "");
-            const args = Array.isArray(p["args"])
+            let program = String(p["program"] ?? "").trim();
+            let args = Array.isArray(p["args"])
               ? p["args"].map((a) => String(a))
               : [];
+            if (!program && typeof p["command"] === "string" && p["command"].trim()) {
+              const tokens = splitArgvSafe(p["command"].trim());
+              program = tokens[0] ?? "";
+              args = tokens.slice(1);
+            }
             if (!program) {
               throw new Error("shell.exec requires explicit `program` executable name");
             }

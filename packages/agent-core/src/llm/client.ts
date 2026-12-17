@@ -531,6 +531,30 @@ async function* streamOpenAiResponses(
           },
         };
       }
+    } else if (evtType === "response.output_item.done") {
+      const item = evt["item"] as
+        | { id?: string; type?: string; call_id?: string; name?: string; arguments?: string }
+        | undefined;
+      if (item?.type === "function_call" && item.name) {
+        const key = item.id ?? item.call_id ?? "";
+        const pending = key ? pendingFnCalls.get(key) : undefined;
+        const callId = item.call_id ?? pending?.callId ?? item.id ?? `call_${Date.now()}`;
+        const argsStr =
+          typeof item.arguments === "string" && item.arguments.length > 0
+            ? item.arguments
+            : (pending?.argsRaw ?? "");
+        if (!emittedCallIds.has(callId)) {
+          emittedCallIds.add(callId);
+          yield {
+            type: "tool_call",
+            call: {
+              id: callId,
+              name: item.name,
+              arguments: parseToolArgumentsJson(argsStr),
+            },
+          };
+        }
+      }
     } else if (evtType === "response.completed") {
       const resp = evt["response"] as
         | {

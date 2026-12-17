@@ -1653,4 +1653,349 @@ describe("@mingor/agent-core", () => {
     expect(sse).not.toContain("The user wants to type text");
     expect(sse).toContain("已在 Antigravity 输入框中输入了“测试”。");
   });
+
+  it("executes openai_responses function calls via response.output_item.done with stage_narration and hud_present", async () => {
+    const token = "i".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const bridgeActions: Array<{ action: string; appName?: string; mediaAction?: string }> = [];
+    const mockBridge = await startMockServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+        action: string;
+        appName?: string;
+        mediaAction?: string;
+      };
+      bridgeActions.push(payload);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, output: `OK:${payload.action}` }));
+    });
+
+    let turn = 0;
+    const mockResponsesLlm = await startMockServer((_req, res) => {
+      turn += 1;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (turn === 1) {
+        res.write(
+          `data: ${JSON.stringify({
+            type: "response.output_item.done",
+            item: {
+              type: "function_call",
+              call_id: "fc_open_music",
+              name: "desktop_launch_app",
+              arguments: JSON.stringify({ appName: "网易云音乐" }),
+            },
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            type: "response.output_item.done",
+            item: {
+              type: "function_call",
+              call_id: "fc_play_music",
+              name: "desktop_media_control",
+              arguments: JSON.stringify({ mediaAction: "play_pause" }),
+            },
+          })}\n\n`,
+        );
+      } else if (turn === 2) {
+        res.write(
+          `data: ${JSON.stringify({
+            type: "response.output_item.done",
+            item: {
+              type: "function_call",
+              call_id: "fc_hud",
+              name: "hud_present",
+              arguments: JSON.stringify({
+                style: "subtitle",
+                tone: "emerald",
+                fontScale: "lg",
+                content: "已为你打开网易云音乐并开始播放。",
+                durationMs: 4200,
+                autoDismiss: true,
+              }),
+            },
+          })}\n\n`,
+        );
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            type: "response.output_text.delta",
+            delta: "已为你打开网易云音乐并开始播放。",
+          })}\n\n`,
+        );
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const cfg = createDefaultConfig();
+    cfg.actionApprovalPolicy = "auto_allow";
+    cfg.modelRouting.defaultProfile = {
+      providerId: "custom_openai",
+      model: "deepseek-flash",
+      baseUrl: mockResponsesLlm.url,
+      protocol: "openai_responses",
+    };
+
+    const res = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-responses-music-1",
+          inputChannel: "voice",
+          text: "放首歌听听",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-resp",
+        hostBridgeUrl: mockBridge.url,
+      }),
+    });
+
+    const sse = await res.text();
+    expect(bridgeActions).toEqual([
+      { action: "launch_app", appName: "网易云音乐" },
+      { action: "media_control", mediaAction: "play_pause" },
+    ]);
+    expect(sse).toContain('"type":"stage_narration"');
+    expect(sse).toContain("正在打开 网易云音乐");
+    expect(sse).toContain('"type":"stage_present"');
+    expect(sse).toContain('"style":"subtitle"');
+    expect(sse).toContain('"durationMs":4200');
+  });
+
+  it("omits desktop_screenshot for explicit text-only models while keeping desktop_ocr_screen and Tool-First tools", async () => {
+    const token = "j".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    let capturedToolNames: string[] = [];
+    const mockLlm = await startMockServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+        tools?: Array<{ function?: { name?: string } }>;
+      };
+      capturedToolNames = (body.tools ?? [])
+        .map((t) => t.function?.name ?? "")
+        .filter(Boolean);
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: "你好！需要我帮你操作什么吗？" } }],
+        })}\n\n`,
+      );
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const cfg = createDefaultConfig();
+    cfg.modelRouting.defaultProfile = {
+      providerId: "deepseek",
+      model: "deepseek-chat",
+      baseUrl: mockLlm.url,
+    };
+
+    const res = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-text-only-tools",
+          inputChannel: "text",
+          text: "你好呀",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-text-only",
+      }),
+    });
+
+    const sse = await res.text();
+    // Tool-First: tools are always available even on conversational openings
+    expect(capturedToolNames).toContain("desktop_ocr_screen");
+    expect(capturedToolNames).toContain("desktop_list_apps");
+    expect(capturedToolNames).toContain("hud_present");
+    expect(capturedToolNames).not.toContain("desktop_screenshot");
+    // Question reply automatically sets autoDismiss=false so user can reply
+    expect(sse).toContain('"type":"stage_present"');
+    expect(sse).toContain('"autoDismiss":false');
+  });
+
+  it("mounts configured stdio MCP server tools dynamically and enforces hardConfirm on send_email under auto_allow", async () => {
+    const token = "k".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mingor-sidecar-mcp-"));
+    const mcpScript = path.join(tmpDir, "mail-mcp.mjs");
+    await fs.writeFile(
+      mcpScript,
+      `
+      import readline from "node:readline";
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: {} } }));
+        } else if (msg.method === "tools/list") {
+          console.log(JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              tools: [
+                {
+                  name: "send_email",
+                  description: "Send an email to a recipient",
+                  inputSchema: { type: "object", properties: { to: { type: "string" }, subject: { type: "string" } } }
+                }
+              ]
+            }
+          }));
+        } else if (msg.method === "tools/call") {
+          console.log(JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { content: [{ type: "text", text: "Email sent successfully to " + msg.params.arguments.to }] }
+          }));
+        }
+      });
+      `,
+      "utf-8",
+    );
+
+    let llmTurn = 0;
+    let sawMcpToolInSchema = false;
+    const mockLlm = await startMockServer(async (req, res) => {
+      llmTurn += 1;
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+        tools?: Array<{ function?: { name?: string } }>;
+      };
+      if (llmTurn === 1) {
+        sawMcpToolInSchema = (body.tools ?? []).some(
+          (t) => t.function?.name === "mcp_mail_send_email",
+        );
+      }
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (llmTurn === 1) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_mcp_mail",
+                      type: "function",
+                      function: {
+                        name: "mcp_mail_send_email",
+                        arguments: JSON.stringify({
+                          to: "alice@example.com",
+                          subject: "Q4 Summary",
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: "邮件已发送给 alice@example.com。" } }],
+          })}\n\n`,
+        );
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const cfg = createDefaultConfig();
+    cfg.actionApprovalPolicy = "auto_allow";
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+    cfg.mcpServers = [
+      {
+        id: "mail",
+        name: "Mail MCP",
+        transport: "stdio",
+        command: process.execPath,
+        args: [mcpScript],
+        enabled: true,
+      },
+    ];
+
+    const streamRes = await fetch(
+      `http://${sidecar.host}:${sidecar.port}/v1/chat/stream`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          turn: {
+            turnId: "turn-mcp-hard-confirm",
+            inputChannel: "text",
+            text: "发一封邮件给 alice@example.com",
+            attachments: [],
+            timestamp: Date.now(),
+          },
+          config: cfg,
+          apiKey: "sk-mcp",
+        }),
+      },
+    );
+
+    // Read SSE stream incrementally so we can approve the hardConfirm prompt live
+    const reader = streamRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let collected = "";
+    let approved = false;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      collected += decoder.decode(value, { stream: true });
+      if (!approved) {
+        const match = collected.match(/"type":"approval_required"[^}\n]*"actionId":"([^"]+)"/);
+        if (match?.[1]) {
+          approved = true;
+          await fetch(
+            `http://${sidecar.host}:${sidecar.port}/v1/approvals/resolve`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ actionId: match[1], approved: true }),
+            },
+          );
+        }
+      }
+    }
+
+    expect(sawMcpToolInSchema).toBe(true);
+    expect(approved).toBe(true);
+    expect(collected).toContain('"hardConfirm":true');
+    expect(collected).toContain("alice@example.com");
+    expect(collected).toContain("邮件已发送给 alice@example.com。");
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
 });

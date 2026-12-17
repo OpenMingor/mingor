@@ -64,6 +64,7 @@ const READ_ONLY_TOOLS = new Set([
   "screen.capture",
   "browser.snapshot_dom",
   "browser.navigate",
+  "browser.scroll",
   "fs.read_file",
   "fs.list_dir",
   "clipboard.read",
@@ -71,10 +72,16 @@ const READ_ONLY_TOOLS = new Set([
   "app.open",
   "desktop.inspect_ui",
   "desktop.list_windows",
+  "desktop.list_apps",
   "desktop.screenshot",
+  "desktop.ocr_screen",
   "desktop.focus_app",
   "desktop.launch_app",
   "desktop.scroll",
+  "desktop.media_control",
+  "desktop.clipboard_read",
+  "desktop.wait",
+  "hud.present",
 ]);
 
 const MUTATING_TOOLS = new Set([
@@ -82,6 +89,7 @@ const MUTATING_TOOLS = new Set([
   "fs.delete_file",
   "shell.exec",
   "browser.submit_form",
+  "browser.press_key",
   "message.send",
   "mail.send",
   "os.type_text",
@@ -89,7 +97,20 @@ const MUTATING_TOOLS = new Set([
   "desktop.click",
   "desktop.type",
   "desktop.hotkey",
+  "desktop.clipboard_write",
 ]);
+
+const HARD_CONFIRM_TOOLS = new Set([
+  "fs.delete_file",
+  "mail.send",
+  "message.send",
+]);
+
+const HARD_CONFIRM_TOOL_NAME_PATTERN =
+  /(send[_.-]?(?:e?mail|message|msg|chat|dm|sms)|delete|remove|drop|publish|post[_.-]?|transfer)/i;
+
+const HARD_CONFIRM_SHELL_PATTERN =
+  /(\bmail\b.*\bsend\b|\bsendmail\b|\brm\s+|\btrash\b|tell\s+application\s+["'](?:mail|messages|wechat)["'][\s\S]*\bsend\b)/i;
 
 function extractRawMechanicalParams(
   params: Record<string, unknown>,
@@ -186,6 +207,14 @@ export class ActionSecurityGuard {
       ? "mutating"
       : "mutating";
 
+    const isHardConfirm =
+      HARD_CONFIRM_TOOLS.has(action.toolName) ||
+      HARD_CONFIRM_TOOL_NAME_PATTERN.test(action.toolName) ||
+      (action.toolName === "shell.exec" &&
+        HARD_CONFIRM_SHELL_PATTERN.test(
+          reconstructShellCommand(action.params, rawParams, serializedAll),
+        ));
+
     return {
       riskLevel,
       requiresApproval: true,
@@ -196,7 +225,10 @@ export class ActionSecurityGuard {
         rawMechanicalParams: rawParams,
         summary:
           action.modelSummary ??
-          `Execute tool ${action.toolName} with verified mechanical parameters.`,
+          (isHardConfirm
+            ? `不可逆外发或删除操作 (${action.toolName})，请核对真实参数后确认放行。`
+            : `Execute tool ${action.toolName} with verified mechanical parameters.`),
+        hardConfirm: isHardConfirm,
         createdAt: Date.now(),
       },
     };

@@ -83,9 +83,27 @@ describe("@mingor/security-guard", () => {
     });
     expect(res.riskLevel).toBe("mutating");
     expect(res.requiresApproval).toBe(true);
+    expect(res.approvalRequest?.hardConfirm).toBe(true);
     expect(res.approvalRequest?.rawMechanicalParams["path"]).toBe(
       "/Users/lm/Documents/contract.docx",
     );
+
+    const mailRes = guard.evaluate({
+      actionId: "act-mail-1",
+      toolName: "mcp.gmail.send_email",
+      params: { to: "alice@example.com", subject: "Weekly Report" },
+    });
+    expect(mailRes.riskLevel).toBe("mutating");
+    expect(mailRes.requiresApproval).toBe(true);
+    expect(mailRes.approvalRequest?.hardConfirm).toBe(true);
+
+    const clickRes = guard.evaluate({
+      actionId: "act-click-1",
+      toolName: "desktop.click",
+      params: { nx: 0.5, ny: 0.5 },
+    });
+    expect(clickRes.riskLevel).toBe("mutating");
+    expect(clickRes.approvalRequest?.hardConfirm).toBe(false);
   });
 
   it("trips circuit breaker on stagnation loops and token budget overflow", () => {
@@ -114,6 +132,7 @@ describe("@mingor/security-guard", () => {
       toolName: "fs.write_file",
       rawMechanicalParams: { path: "/tmp/demo.txt" },
       summary: "Write demo file",
+      hardConfirm: false,
       createdAt: Date.now(),
     };
 

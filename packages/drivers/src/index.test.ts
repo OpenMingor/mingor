@@ -366,8 +366,20 @@ describe("@mingor/drivers", () => {
       timestamp: Date.now(),
     };
     const webRoute = router.route(webTurn, "auto");
-    expect(webRoute.target).toBe("virtual_browser");
+    // Primary browser is preferred by default unless user explicitly asks for background/PiP
+    expect(webRoute.target).toBe("host_native");
     expect(shouldAutoEscalateToAgentLoop(webTurn, webRoute)).toBe(true);
+
+    const backgroundWebTurn = {
+      turnId: "t-bg-web",
+      inputChannel: "text" as const,
+      text: "用虚拟浏览器后台查一下 https://example.com",
+      attachments: [],
+      timestamp: Date.now(),
+    };
+    const bgRoute = router.route(backgroundWebTurn, "auto");
+    expect(bgRoute.target).toBe("virtual_browser");
+    expect(bgRoute.requirePipVisible).toBe(true);
 
     const fileTurn = {
       turnId: "t-fs",
@@ -434,5 +446,53 @@ describe("@mingor/drivers", () => {
     expect(
       shouldAutoEscalateToAgentLoop(chatTurn, router.route(chatTurn, "auto")),
     ).toBe(false);
+  });
+
+  it("enforces hardConfirm on irreversible send/delete even when autoAllowMutating is enabled", async () => {
+    const guard = new ActionSecurityGuard();
+    const gate = new ApprovalGate();
+    const audit = new AuditTimeline(20);
+    const executor = new GuardedToolExecutor(guard, gate, audit);
+
+    // Routine desktop click auto-runs under autoAllowMutating
+    let routineAsked = false;
+    const routineRes = await executor.execute(
+      { actionId: "a-click", toolName: "desktop.click", params: { nx: 0.5, ny: 0.5 } },
+      async () => "clicked",
+      {
+        autoAllowMutating: true,
+        onApprovalRequired: () => {
+          routineAsked = true;
+        },
+      },
+    );
+    expect(routineRes.ok).toBe(true);
+    expect(routineAsked).toBe(false);
+
+    // Irreversible external send MUST still require explicit confirmation
+    let hardAsked = false;
+    let sawHardFlag = false;
+    const sendPromise = executor.execute(
+      {
+        actionId: "a-mail",
+        toolName: "mcp.gmail.send_email",
+        params: { to: "boss@example.com", subject: "Status" },
+      },
+      async () => "sent",
+      {
+        autoAllowMutating: true,
+        approvalTimeoutMs: 5000,
+        onApprovalRequired: (req) => {
+          hardAsked = true;
+          sawHardFlag = req.hardConfirm;
+          gate.resolve(req.actionId, false);
+        },
+      },
+    );
+    const sendRes = await sendPromise;
+    expect(hardAsked).toBe(true);
+    expect(sawHardFlag).toBe(true);
+    expect(sendRes.ok).toBe(false);
+    expect(sendRes.decision).toBe("user_denied");
   });
 });

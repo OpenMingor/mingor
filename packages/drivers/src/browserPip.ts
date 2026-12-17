@@ -531,6 +531,24 @@ export class BrowserPipDriver {
     return ok;
   }
 
+  async scrollPage(deltaY: number, deltaX = 0): Promise<void> {
+    await this.dispatchUserInput({
+      kind: "wheel",
+      nx: 0.5,
+      ny: 0.5,
+      deltaX,
+      deltaY,
+    });
+  }
+
+  async pressKey(key: string): Promise<void> {
+    await this.dispatchUserInput({
+      kind: "key",
+      key,
+      code: key,
+    });
+  }
+
   async dispatchUserInput(input: PipUserInput): Promise<void> {
     if (input.kind === "click") {
       const x = Math.round(input.nx * this.viewportWidth);
