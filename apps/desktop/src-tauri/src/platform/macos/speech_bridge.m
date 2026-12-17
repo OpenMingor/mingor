@@ -51,6 +51,8 @@ int32_t mingor_macos_speech_auth_status(void) {
 
 /// Requests macOS Speech Recognition TCC authorization safely (never crashes if Info.plist key is absent).
 /// Returns 3 when Authorized, 1 Denied, 2 Restricted, 0 NotDetermined/timeout, -1 missing Info.plist.
+/// Must be called off the main thread when status is NotDetermined; if invoked on the main thread
+/// it triggers authorization asynchronously and returns immediately without deadlocking the UI.
 int32_t mingor_macos_request_speech_auth(void) {
     @autoreleasepool {
         if (!mingor_has_speech_usage_description()) {
@@ -65,6 +67,13 @@ int32_t mingor_macos_request_speech_auth(void) {
         }
         if (current == SFSpeechRecognizerAuthorizationStatusRestricted) {
             return 2;
+        }
+
+        if ([NSThread isMainThread]) {
+            [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus _status) {
+                (void)_status;
+            }];
+            return 0;
         }
 
         __block SFSpeechRecognizerAuthorizationStatus resolved = current;
@@ -85,6 +94,20 @@ int32_t mingor_macos_request_speech_auth(void) {
                 return 2;
             default:
                 return 0;
+        }
+    }
+}
+
+/// Non-blocking prompt trigger safe to invoke from UI/settings actions without blocking.
+void mingor_macos_trigger_speech_auth_async(void) {
+    @autoreleasepool {
+        if (!mingor_has_speech_usage_description()) {
+            return;
+        }
+        if ([SFSpeechRecognizer authorizationStatus] == SFSpeechRecognizerAuthorizationStatusNotDetermined) {
+            [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus _status) {
+                (void)_status;
+            }];
         }
     }
 }

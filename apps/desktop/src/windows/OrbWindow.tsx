@@ -410,7 +410,11 @@ export function OrbWindow(): React.ReactElement {
     const mic = micRef.current;
     if (mic?.isActive()) {
       mic.stop();
-      if (orbStateRef.current === "listening") {
+      // Keep the single-line pill alive while native STT finishes transcribing
+      // so the orb window doesn't visibly collapse and re-expand 20ms later.
+      if (mic.isTranscribing()) {
+        setProcessLine("🎤 ...");
+      } else if (orbStateRef.current === "listening") {
         setOrbState(isTaskBusyRef.current ? "acting" : "idle");
         if (!isTaskBusyRef.current) {
           setProcessLine("");
@@ -480,15 +484,18 @@ export function OrbWindow(): React.ReactElement {
           } else if (st === "idle" || st === "privacy_locked") {
             isTaskBusyRef.current = false;
           }
-          // Preserve active microphone listening overlay when user is mid-steer
-          if (!micRef.current?.isActive()) {
+          // Preserve active microphone listening or transcription overlay mid-steer
+          const voiceBusy =
+            Boolean(micRef.current?.isActive()) ||
+            Boolean(micRef.current?.isTranscribing());
+          if (!voiceBusy) {
             setOrbState(st);
           }
           if (st === "thinking") {
             setProcessLine((prev) => prev || msgRef.current.orb.thinkingLabel);
           } else if (st === "acting") {
             setProcessLine((prev) => prev || msgRef.current.orb.actingLabel);
-          } else if (st === "idle" && !micRef.current?.isActive()) {
+          } else if (st === "idle" && !voiceBusy) {
             setProcessLine("");
           }
         }),

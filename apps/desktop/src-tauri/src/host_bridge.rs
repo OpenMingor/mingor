@@ -462,6 +462,13 @@ pub fn execute_host_action(
             }
         }
         "focus_app" => {
+            if ctx.kill_switch.is_locked() {
+                return HostDesktopActionResponse {
+                    ok: false,
+                    error_code: Some("kill_switch".into()),
+                    output: PlatformError::KillSwitchEngaged.to_string(),
+                };
+            }
             let Some(target) = resolve_target_window(
                 &*ctx.platform,
                 req.app_name.as_deref().or(req.target_app.as_deref()),
@@ -473,6 +480,21 @@ pub fn execute_host_action(
                     output: "focus_app requires appName or an active external window.".into(),
                 };
             };
+            let target_lower = target.app_name.to_lowercase();
+            let target_id_lower = target.app_id.to_lowercase();
+            if blacklist.iter().any(|b| {
+                let r = b.trim().to_lowercase();
+                !r.is_empty() && (target_lower.contains(&r) || target_id_lower.contains(&r))
+            }) {
+                return HostDesktopActionResponse {
+                    ok: false,
+                    error_code: Some("privacy_locked".into()),
+                    output: format!(
+                        "Blocked focus_app: target '{}' is in privacy blacklist.",
+                        target.app_name
+                    ),
+                };
+            }
             match ctx.platform.restore_focus(&target) {
                 Ok(()) => {
                     let _ = ctx.platform.record_external_target(target.clone());
@@ -503,6 +525,13 @@ pub fn execute_host_action(
             }
         }
         "launch_app" => {
+            if ctx.kill_switch.is_locked() {
+                return HostDesktopActionResponse {
+                    ok: false,
+                    error_code: Some("kill_switch".into()),
+                    output: PlatformError::KillSwitchEngaged.to_string(),
+                };
+            }
             let app_name = req
                 .app_name
                 .as_deref()
@@ -514,6 +543,19 @@ pub fn execute_host_action(
                     ok: false,
                     error_code: Some("invalid_params".into()),
                     output: "launch_app requires non-empty appName.".into(),
+                };
+            }
+            let app_lower = app_name.to_lowercase();
+            if blacklist.iter().any(|b| {
+                let r = b.trim().to_lowercase();
+                !r.is_empty() && app_lower.contains(&r)
+            }) {
+                return HostDesktopActionResponse {
+                    ok: false,
+                    error_code: Some("privacy_locked".into()),
+                    output: format!(
+                        "Blocked launch_app: target '{app_name}' is in privacy blacklist."
+                    ),
                 };
             }
             match ctx.platform.launch_app(app_name) {
@@ -1026,6 +1068,53 @@ mod tests {
         );
         assert!(!priv_res.ok);
         assert_eq!(priv_res.error_code.as_deref(), Some("privacy_locked"));
+
+        let launch_blocked = execute_host_action(
+            &locked_ctx,
+            HostDesktopActionRequest {
+                action: "launch_app".into(),
+                app_name: Some("1Password".into()),
+                app_id: None,
+                target_app: None,
+                nx: None,
+                ny: None,
+                button: None,
+                count: None,
+                text: None,
+                modifiers: vec![],
+                key: None,
+                delta_x: None,
+                delta_y: None,
+                max_depth: None,
+            },
+        );
+        assert!(!launch_blocked.ok);
+        assert_eq!(launch_blocked.error_code.as_deref(), Some("privacy_locked"));
+
+        let focus_kill_blocked = execute_host_action(
+            &ctx,
+            HostDesktopActionRequest {
+                action: "focus_app".into(),
+                app_name: Some("Safari".into()),
+                app_id: None,
+                target_app: None,
+                nx: None,
+                ny: None,
+                button: None,
+                count: None,
+                text: None,
+                modifiers: vec![],
+                key: None,
+                delta_x: None,
+                delta_y: None,
+                max_depth: None,
+            },
+        );
+        assert!(!focus_kill_blocked.ok);
+        assert_eq!(
+            focus_kill_blocked.error_code.as_deref(),
+            Some("kill_switch")
+        );
     }
 
     #[tokio::test]

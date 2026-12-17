@@ -219,6 +219,8 @@ export class RealtimeMicCapture {
   private activeCallbacks: MicSessionCallbacks | null = null;
 
   private active = false;
+  private transcribing = false;
+  private sessionGen = 0;
   private voiceHoldMs = 0;
   private silenceMs = 0;
   private hasHeardSpeech = false;
@@ -228,6 +230,10 @@ export class RealtimeMicCapture {
     return this.active;
   }
 
+  isTranscribing(): boolean {
+    return this.transcribing;
+  }
+
   async start(
     voiceConfig: VoiceEngineConfig,
     options: { autoStopOnSilence: boolean },
@@ -235,7 +241,9 @@ export class RealtimeMicCapture {
   ): Promise<void> {
     if (this.active) return;
 
+    this.sessionGen += 1;
     this.active = true;
+    this.transcribing = false;
     this.activeVoiceConfig = voiceConfig;
     this.activeCallbacks = callbacks;
     this.voiceHoldMs = 0;
@@ -469,10 +477,14 @@ export class RealtimeMicCapture {
     if (this.nativeMode) {
       this.nativeMode = false;
       this.cleanupNativeListener();
+      const myGen = this.sessionGen;
+      this.transcribing = true;
       void (async () => {
         try {
           const rec = await stopNativeMic();
+          if (myGen !== this.sessionGen) return;
           if (!rec.wavBase64 || rec.durationMs < 250) {
+            this.transcribing = false;
             callbacks?.onInfo?.("");
             return;
           }
@@ -483,6 +495,8 @@ export class RealtimeMicCapture {
               : `云端转写中 (${(rec.durationMs / 1000).toFixed(1)}s)...`,
           );
           const result = await transcribeVoice(rec.wavBase64, rec.mimeType);
+          if (myGen !== this.sessionGen) return;
+          this.transcribing = false;
           const clean = result.text?.trim() ?? "";
           if (clean) {
             callbacks?.onFinalTranscript(clean);
@@ -490,6 +504,8 @@ export class RealtimeMicCapture {
             callbacks?.onInfo?.("未识别到有效语音内容，请靠近麦克风再试一次。");
           }
         } catch (err) {
+          if (myGen !== this.sessionGen) return;
+          this.transcribing = false;
           callbacks?.onError?.(err instanceof Error ? err.message : String(err));
         }
       })();

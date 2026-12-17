@@ -72,66 +72,76 @@ pub struct AppRuntimeState {
     pub takeover: Arc<TakeoverGuard>,
     pub host_bridge_url: RwLock<Option<String>>,
     pub overlay_hide_gen: Arc<AtomicU64>,
+    pub active_turn_gen: Arc<AtomicU64>,
 }
 
 fn dispatch_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>, event: ActionOverlayEvent) {
-    let Some(win) = app.get_webview_window("action-overlay") else {
-        return;
-    };
-
     if event.kind == "clear" {
         hide_action_overlay(app, hide_gen);
         return;
     }
 
-    // Align strictly to primary monitor physical bounds so DisplayNormalizedCoord
-    // (nx, ny in [0, 1]) maps 1:1 on Retina / high-DPI displays.
-    if let Ok(Some(mon)) = win.primary_monitor() {
-        let pos = mon.position();
-        let sz = mon.size();
-        let _ = win.set_position(Position::Physical(PhysicalPosition::new(pos.x, pos.y)));
-        let _ = win.set_size(Size::Physical(PhysicalSize::new(sz.width, sz.height)));
-    }
-    let _ = win.set_ignore_cursor_events(true);
-    let _ = win.set_focusable(false);
-    let _ = win.set_visible_on_all_workspaces(true);
-    let _ = win.show();
-    let _ = win.emit("mingor://action-overlay", &event);
-
     let my_gen = hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let hide_after_ms = u64::from(event.duration_ms.clamp(300, 5000)) + 420;
+    let app_main = app.clone();
+    let evt_for_main = event.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(win) = app_main.get_webview_window("action-overlay") else {
+            return;
+        };
+        // Align strictly to primary monitor physical bounds so DisplayNormalizedCoord
+        // (nx, ny in [0, 1]) maps 1:1 on Retina / high-DPI displays.
+        if let Ok(Some(mon)) = win.primary_monitor() {
+            let pos = mon.position();
+            let sz = mon.size();
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(pos.x, pos.y)));
+            let _ = win.set_size(Size::Physical(PhysicalSize::new(sz.width, sz.height)));
+        }
+        let _ = win.set_focusable(false);
+        let _ = win.set_ignore_cursor_events(true);
+        let _ = win.set_visible_on_all_workspaces(true);
+        let _ = win.show();
+        let _ = win.emit("mingor://action-overlay", &evt_for_main);
+    });
+
     let app_clone = app.clone();
     let gen_clone = hide_gen.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(hide_after_ms)).await;
         if gen_clone.load(Ordering::SeqCst) == my_gen {
-            if let Some(w) = app_clone.get_webview_window("action-overlay") {
-                let _ = w.hide();
-            }
+            let app_hide = app_clone.clone();
+            let _ = app_clone.run_on_main_thread(move || {
+                if let Some(w) = app_hide.get_webview_window("action-overlay") {
+                    let _ = w.hide();
+                }
+            });
         }
     });
 }
 
 fn hide_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>) {
     hide_gen.fetch_add(1, Ordering::SeqCst);
-    if let Some(win) = app.get_webview_window("action-overlay") {
-        let clear_evt = ActionOverlayEvent {
-            id: next_overlay_id("clear"),
-            kind: "clear".into(),
-            nx: None,
-            ny: None,
-            label: String::new(),
-            detail: None,
-            button: None,
-            count: None,
-            delta_x: None,
-            delta_y: None,
-            duration_ms: 200,
-            timestamp: now_unix_ms(),
-        };
-        let _ = win.emit("mingor://action-overlay", clear_evt);
-        let _ = win.hide();
-    }
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_main.get_webview_window("action-overlay") {
+            let clear_evt = ActionOverlayEvent {
+                id: next_overlay_id("clear"),
+                kind: "clear".into(),
+                nx: None,
+                ny: None,
+                label: String::new(),
+                detail: None,
+                button: None,
+                count: None,
+                delta_x: None,
+                delta_y: None,
+                duration_ms: 200,
+                timestamp: now_unix_ms(),
+            };
+            let _ = win.emit("mingor://action-overlay", clear_evt);
+            let _ = win.hide();
+        }
+    });
 }
 
 #[derive(Debug, Serialize)]
@@ -418,13 +428,15 @@ fn get_system_permissions(state: State<'_, AppRuntimeState>) -> Vec<SystemPermis
 }
 
 #[tauri::command]
-fn open_permission_settings(
+async fn open_permission_settings(
     state: State<'_, AppRuntimeState>,
     permission_id: String,
 ) -> Result<(), String> {
-    state
-        .platform
-        .open_permission_settings(permission_id.trim())
+    let platform = state.platform.clone();
+    let id = permission_id.trim().to_string();
+    tokio::task::spawn_blocking(move || platform.open_permission_settings(&id))
+        .await
+        .map_err(|e| format!("Permission settings worker panicked: {e}"))?
         .map_err(|e| e.to_string())
 }
 
@@ -1389,6 +1401,7 @@ async fn run_autonomous_agent(
         return submit_user_turn(app, state, turn, Vec::new()).await;
     }
 
+    let my_turn_gen = state.active_turn_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let prior_history = state
         .chat_history
         .read()
@@ -1454,8 +1467,10 @@ async fn run_autonomous_agent(
     }
 
     append_chat_history(&state, &user_text_snapshot, &assistant_acc);
-    state.kill_switch.disarm_when_idle();
-    let _ = app.emit("mingor://orb-state", "idle");
+    if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
+        state.kill_switch.disarm_when_idle();
+        let _ = app.emit("mingor://orb-state", "idle");
+    }
     Ok(())
 }
 
@@ -1508,6 +1523,7 @@ async fn submit_user_turn(
         security::secret_store::load_api_key(&provider_id)?
     };
 
+    let my_turn_gen = state.active_turn_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = app.emit("mingor://orb-state", "thinking");
     let _ = app.emit("mingor://turn-channel", &turn.input_channel);
 
@@ -1615,8 +1631,10 @@ async fn submit_user_turn(
     }
 
     append_chat_history(&state, &user_text_snapshot, &assistant_acc);
-    state.kill_switch.disarm_when_idle();
-    let _ = app.emit("mingor://orb-state", "idle");
+    if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
+        state.kill_switch.disarm_when_idle();
+        let _ = app.emit("mingor://orb-state", "idle");
+    }
     Ok(())
 }
 
@@ -1654,6 +1672,7 @@ pub fn run() {
         takeover,
         host_bridge_url: RwLock::new(None),
         overlay_hide_gen,
+        active_turn_gen: Arc::new(AtomicU64::new(0)),
     };
 
     let cmd_bar_shortcut: Option<Shortcut> = "CommandOrControl+Shift+Space".parse().ok();

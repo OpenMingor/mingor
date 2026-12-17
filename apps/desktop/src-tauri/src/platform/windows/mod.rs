@@ -5,9 +5,14 @@ use std::fs;
 #[cfg(target_os = "windows")]
 use std::mem::size_of;
 #[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+#[cfg(target_os = "windows")]
 use std::path::PathBuf;
 #[cfg(target_os = "windows")]
 use std::process::Command;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 #[cfg(target_os = "windows")]
@@ -422,6 +427,7 @@ impl PermissionManager for WindowsPlatform {
         if let Some(uri) = target_uri {
             let status = Command::new("cmd")
                 .args(["/C", "start", "", uri])
+                .creation_flags(CREATE_NO_WINDOW)
                 .status()
                 .map_err(|e| {
                     PlatformError::Internal(format!("failed opening Windows Privacy Settings: {e}"))
@@ -821,6 +827,7 @@ $engine.Dispose()
                 "-Command",
                 script,
             ])
+            .creation_flags(CREATE_NO_WINDOW)
             .env("MINGOR_WAV_PATH", &wav_path)
             .env("MINGOR_STT_LOCALE", language)
             .output()

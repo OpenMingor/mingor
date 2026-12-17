@@ -772,6 +772,9 @@ export async function startAuthenticatedSidecar(options: {
 
       const controller = new AbortController();
       activeControllers.set(turn.turnId, controller);
+      if (activeAutonomousLoops === 0) {
+        steeringQueue.drain();
+      }
       activeAutonomousLoops += 1;
 
       try {
@@ -914,6 +917,9 @@ export async function startAuthenticatedSidecar(options: {
       // Automatically escalate web / file / command intents to AutonomousAgentLoop
       // so users can drive browsers & tools seamlessly from normal text or voice input.
       if (shouldAutoEscalateToAgentLoop(turn, routeDecision)) {
+        if (activeAutonomousLoops === 0) {
+          steeringQueue.drain();
+        }
         activeAutonomousLoops += 1;
         try {
           await autonomousLoop.run({

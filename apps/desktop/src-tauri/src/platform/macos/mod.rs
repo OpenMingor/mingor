@@ -928,7 +928,7 @@ impl PermissionManager for MacOsPlatform {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
             }
             "speech_recognition" => {
-                let _ = native_speech::request_speech_auth();
+                native_speech::trigger_speech_auth_async();
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
             }
             "screen_recording" => {
@@ -1419,7 +1419,7 @@ mod native_speech {
 
     extern "C" {
         fn mingor_macos_speech_auth_status() -> i32;
-        fn mingor_macos_request_speech_auth() -> i32;
+        fn mingor_macos_trigger_speech_auth_async();
         fn mingor_macos_transcribe_wav(
             wav_path: *const c_char,
             locale_id: *const c_char,
@@ -1453,8 +1453,8 @@ mod native_speech {
         unsafe { mingor_macos_speech_auth_status() }
     }
 
-    pub fn request_speech_auth() -> i32 {
-        unsafe { mingor_macos_request_speech_auth() }
+    pub fn trigger_speech_auth_async() {
+        unsafe { mingor_macos_trigger_speech_auth_async() };
     }
 
     pub fn transcribe_file(wav_path: &Path, locale_id: &str) -> PlatformResult<(String, bool)> {

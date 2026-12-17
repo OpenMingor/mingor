@@ -88,12 +88,17 @@ export function ActionOverlayWindow(): React.ReactElement {
         const isScroll = event.kind === "scroll";
         const isRight = event.button === "right";
         const isMulti = (event.count ?? 1) > 1;
+        const duration = Math.max(400, Math.min(4800, event.durationMs || 1400));
 
         return (
           <div
             key={event.id}
             className={`overlay-target-anchor ${isScroll ? "scroll" : "click"} ${isRight ? "right-btn" : ""}`}
-            style={{ left: leftPct, top: topPct }}
+            style={{
+              left: leftPct,
+              top: topPct,
+              animationDuration: `${duration}ms`,
+            }}
           >
             {isScroll ? (
               <div className="overlay-scroll-pulse">
@@ -150,7 +155,9 @@ export function ActionOverlayWindow(): React.ReactElement {
                   ? "UI SCAN"
                   : banner.event.kind === "focus"
                     ? "FOCUS"
-                    : "INPUT"}
+                    : banner.event.kind === "scroll"
+                      ? "SCROLL"
+                      : "INPUT"}
               </span>
               <span className="overlay-banner-label">{banner.event.label}</span>
               {banner.event.detail && (
