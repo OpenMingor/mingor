@@ -186,6 +186,7 @@ export class StreamingSpeechPlayer {
 }
 
 export interface MicSessionCallbacks {
+  onSpeechStart?: () => void;
   onInterimTranscript?: (text: string) => void;
   onFinalTranscript: (text: string) => void;
   onBargeIn?: () => void;
@@ -223,6 +224,7 @@ export class RealtimeMicCapture {
   private sessionGen = 0;
   private voiceHoldMs = 0;
   private silenceMs = 0;
+  private idleNoSpeechMs = 0;
   private hasHeardSpeech = false;
   private lastSampleTs = 0;
 
@@ -248,6 +250,7 @@ export class RealtimeMicCapture {
     this.activeCallbacks = callbacks;
     this.voiceHoldMs = 0;
     this.silenceMs = 0;
+    this.idleNoSpeechMs = 0;
     this.hasHeardSpeech = false;
     this.lastSampleTs = performance.now();
     this.nativeSpectrum = { amplitude: 0, bands: [0, 0, 0] };
@@ -443,8 +446,12 @@ export class RealtimeMicCapture {
     if (isSpeech) {
       this.voiceHoldMs += dt;
       this.silenceMs = 0;
-      if (this.voiceHoldMs >= 120) {
-        this.hasHeardSpeech = true;
+      this.idleNoSpeechMs = 0;
+      if (this.voiceHoldMs >= 90) {
+        if (!this.hasHeardSpeech) {
+          this.hasHeardSpeech = true;
+          this.activeCallbacks?.onSpeechStart?.();
+        }
         if (isAiSpeaking && voiceConfig.enableBargeIn) {
           callbacks.onBargeIn?.();
         }
@@ -455,6 +462,14 @@ export class RealtimeMicCapture {
         this.silenceMs += dt;
         if (options.autoStopOnSilence && this.silenceMs >= voiceConfig.vadSilenceMs) {
           this.stop();
+        }
+      } else if (options.autoStopOnSilence) {
+        this.idleNoSpeechMs += dt;
+        // Auto-cancel if user opened mic and said nothing for 8 seconds
+        if (this.idleNoSpeechMs >= 8000) {
+          const cb = this.activeCallbacks;
+          this.cancel();
+          cb?.onInfo?.("");
         }
       }
     }

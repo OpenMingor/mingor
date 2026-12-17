@@ -170,6 +170,11 @@ fn open_default_mic_stream(app: AppHandle, vad_threshold: f32) -> Result<ActiveC
     let cursor_ref = resample_cursor.clone();
     let prev_sample = Arc::new(Mutex::new(0.0f32));
     let prev_ref = prev_sample.clone();
+    // Adaptive noise-floor tracker so normal laptop speech (RMS ~0.010-0.028)
+    // reliably triggers auto-stop VAD even when static config threshold is 0.035.
+    let vad_state = Arc::new(Mutex::new((0.004f32, 0u32, false)));
+    let vad_state_ref = vad_state.clone();
+    let max_trigger_threshold = vad_threshold.clamp(0.011, 0.022);
 
     let process_mono = move |mono: &[f32]| {
         if mono.is_empty() {
@@ -191,17 +196,47 @@ fn open_default_mic_stream(app: AppHandle, vad_threshold: f32) -> Result<ActiveC
 
         let rms = (sum_sq / mono.len() as f32).sqrt();
         let high_rms = (diff_sq / mono.len() as f32).sqrt();
-        let amplitude = (rms * 5.2).clamp(0.0, 1.0);
-        let high = (high_rms * 4.0).clamp(0.0, 1.0);
+        let amplitude = (rms * 6.4).clamp(0.0, 1.0);
+        let high = (high_rms * 4.5).clamp(0.0, 1.0);
         let low = (amplitude * 1.15 - high * 0.35).clamp(0.0, 1.0);
         let mid = ((amplitude + high) * 0.55).clamp(0.0, 1.0);
+
+        let speech_detected = if let Ok(mut st) = vad_state_ref.lock() {
+            let (ref mut noise_floor, ref mut frames, ref mut in_speech) = *st;
+            *frames = frames.saturating_add(1);
+            if *frames <= 6 {
+                // Fast initial ambient calibration (~150ms)
+                *noise_floor = if *frames == 1 {
+                    rms.min(0.02)
+                } else {
+                    (*noise_floor * 0.72 + rms.min(0.02) * 0.28).max(0.001)
+                };
+                false
+            } else {
+                let enter_thresh = (*noise_floor * 2.35).clamp(0.0075, max_trigger_threshold);
+                let hold_thresh = enter_thresh * 0.72;
+                let detected = if *in_speech {
+                    rms >= hold_thresh
+                } else {
+                    rms >= enter_thresh
+                };
+                *in_speech = detected;
+                if !detected {
+                    // Gently adapt noise floor during silence
+                    *noise_floor = (*noise_floor * 0.96 + rms.min(0.02) * 0.04).max(0.001);
+                }
+                detected
+            }
+        } else {
+            rms >= max_trigger_threshold
+        };
 
         let _ = app.emit(
             "mingor://audio-spectrum",
             AudioSpectrumPayload {
                 amplitude,
                 bands: [low, mid, high],
-                speech_detected: rms >= vad_threshold,
+                speech_detected,
             },
         );
 

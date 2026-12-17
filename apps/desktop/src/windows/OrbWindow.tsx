@@ -200,6 +200,7 @@ export function OrbWindow(): React.ReactElement {
   const steeringSessionRef = useRef<boolean>(false);
   const activeAutoStopRef = useRef<boolean>(true);
   const singleClickTimerRef = useRef<number | null>(null);
+  const lastSpokenPromptRef = useRef<string>("");
 
   const hasExpandedOverlay =
     Boolean(pendingApproval) ||
@@ -314,6 +315,12 @@ export function OrbWindow(): React.ReactElement {
         cfg.voiceEngine,
         { autoStopOnSilence: autoStop },
         {
+        onSpeechStart: () => {
+          const curT = msgRef.current.orb;
+          setProcessLine(
+            `🎤 ${activeAutoStopRef.current ? curT.capturingAutoStopHint : curT.listeningHint}`,
+          );
+        },
         onInterimTranscript: (interim) => {
           setProcessLine(`🎤 ${interim}`);
         },
@@ -390,12 +397,22 @@ export function OrbWindow(): React.ReactElement {
           }
 
           isTaskBusyRef.current = true;
+          lastSpokenPromptRef.current = finalText;
+          const shortSpoken =
+            finalText.length > 26 ? `${finalText.slice(0, 26)}…` : finalText;
           setOrbState("thinking");
           setShowHud(false);
           setTraceExpanded(false);
           setTraceLines([`🎤 ${finalText}`]);
-          setProcessLine(curT.thinkingLabel);
-          void submitUserTurn(voiceTurn, []);
+          setProcessLine(`🎤 「${shortSpoken}」 · ${curT.thinkingLabel}`);
+          void submitUserTurn(voiceTurn, []).catch((err) => {
+            isTaskBusyRef.current = false;
+            setOrbState("idle");
+            setProcessLine("");
+            setHudMeta("ERROR");
+            setHudText(err instanceof Error ? err.message : String(err));
+            setShowHud(true);
+          });
         },
         onBargeIn: () => {
           tts.stop();
@@ -509,6 +526,7 @@ export function OrbWindow(): React.ReactElement {
         listenTurnChannel((channel) => {
           lastTurnChannelRef.current = channel;
           if (channel === "text") {
+            lastSpokenPromptRef.current = "";
             cancelVoiceListening();
           }
         }),
@@ -541,10 +559,17 @@ export function OrbWindow(): React.ReactElement {
         listenHudNotice((notice) => {
           wakeCompanion();
           ttsRef.current?.stop();
-          micRef.current?.stop();
+          micRef.current?.cancel();
+          isTaskBusyRef.current = false;
+          steeringSessionRef.current = false;
+          lastSpokenPromptRef.current = "";
+          setOrbState("idle");
           setPendingApproval(null);
+          setProcessLine("");
+          setTraceLines([]);
+          setTraceExpanded(false);
           setHudText(notice);
-          setHudMeta("SECURITY NOTICE");
+          setHudMeta("KILL SWITCH");
           setShowHud(true);
         }),
       ),
@@ -661,8 +686,22 @@ export function OrbWindow(): React.ReactElement {
             setHudMeta(`${evt.modelUsed}`);
             setShowHud(false);
             setTraceExpanded(false);
-            setTraceLines([`→ ${evt.modelUsed} (${evt.target})`]);
-            setProcessLine(msgRef.current.orb.thinkingLabel);
+            const spoken =
+              lastTurnChannelRef.current === "voice"
+                ? lastSpokenPromptRef.current
+                : "";
+            if (spoken) {
+              const shortSpoken =
+                spoken.length > 26 ? `${spoken.slice(0, 26)}…` : spoken;
+              setTraceLines([
+                `🎤 ${spoken}`,
+                `→ ${evt.modelUsed} (${evt.target})`,
+              ]);
+              setProcessLine(`🎤 「${shortSpoken}」 · ${evt.modelUsed}`);
+            } else {
+              setTraceLines([`→ ${evt.modelUsed} (${evt.target})`]);
+              setProcessLine(msgRef.current.orb.thinkingLabel);
+            }
             if (evt.target === "virtual_browser") {
               void openDesktopWindow("pip-stage");
             }
@@ -744,10 +783,11 @@ export function OrbWindow(): React.ReactElement {
               ttsRef.current?.flush(cfg.voiceEngine);
             }
           } else if (evt.type === "error") {
+            isTaskBusyRef.current = false;
+            setOrbState("idle");
             setProcessLine("");
-            setHudText(
-              (prev) => `${prev ? `${prev}\n` : ""}ERR: ${evt.message}`,
-            );
+            setHudMeta("ERROR");
+            setHudText(evt.message);
             setShowHud(true);
           }
         }),
@@ -1308,7 +1348,7 @@ export function OrbWindow(): React.ReactElement {
           className="micro-dock-btn danger"
           onClick={() => {
             ttsRef.current?.stop();
-            micRef.current?.stop();
+            micRef.current?.cancel();
             void triggerEmergencyStop();
           }}
           title={msg.orb.dockStop}

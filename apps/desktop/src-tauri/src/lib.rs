@@ -1393,32 +1393,92 @@ fn clear_chat_history(state: State<'_, AppRuntimeState>) -> Result<(), String> {
     Ok(())
 }
 
+fn format_secret_store_error(provider_id: &str, raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    if lower.contains("user canceled")
+        || lower.contains("interaction is not allowed")
+        || lower.contains("errsecauthfailed")
+        || lower.contains("secure storage")
+    {
+        return format!(
+            "读取系统钥匙串中的「{provider_id}」密钥失败（开发态重编译后 macOS 可能会拦截旧钥匙串授权）。\n请打开「设置 → 模型与路由」重新点击一次「保存」即可恢复。"
+        );
+    }
+    format!("读取密钥失败 ({provider_id}): {raw}")
+}
+
+fn emit_turn_error_and_reset(
+    app: &AppHandle,
+    state: &AppRuntimeState,
+    turn_id: &str,
+    my_turn_gen: u64,
+    message: &str,
+) {
+    let _ = app.emit(
+        "mingor://chat-stream",
+        serde_json::json!({
+            "type": "error",
+            "turnId": turn_id,
+            "message": message
+        }),
+    );
+    if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
+        state.kill_switch.disarm_when_idle();
+        let _ = app.emit("mingor://orb-state", "idle");
+    }
+}
+
 #[tauri::command]
 async fn run_autonomous_agent(
     app: AppHandle,
     state: State<'_, AppRuntimeState>,
+    turn: UserTurnPayload,
+) -> Result<(), String> {
+    let my_turn_gen = state.active_turn_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let turn_id = turn.turn_id.clone();
+    if turn.input_channel == "text" {
+        let _ = app.emit("mingor://cancel-voice", ());
+    }
+    let _ = app.emit("mingor://turn-channel", &turn.input_channel);
+    let _ = app.emit("mingor://orb-state", "thinking");
+
+    match run_autonomous_agent_inner(&app, &state, turn, my_turn_gen).await {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            emit_turn_error_and_reset(&app, &state, &turn_id, my_turn_gen, &err);
+            Err(err)
+        }
+    }
+}
+
+async fn run_autonomous_agent_inner(
+    app: &AppHandle,
+    state: &AppRuntimeState,
     mut turn: UserTurnPayload,
+    my_turn_gen: u64,
 ) -> Result<(), String> {
     let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
     let provider_id = cfg.model_routing.default_profile.provider_id.clone();
     let api_key = if provider_id == "ollama" {
         None
     } else {
-        security::secret_store::load_api_key(&provider_id)?
+        let pid_clone = provider_id.clone();
+        tokio::task::spawn_blocking(move || security::secret_store::load_api_key(&pid_clone))
+            .await
+            .map_err(|e| format!("Keychain worker panicked: {e}"))?
+            .map_err(|e| format_secret_store_error(&provider_id, &e))?
     };
 
-    if provider_id != "ollama" && api_key.is_none() {
-        return submit_user_turn(app, state, turn, Vec::new()).await;
+    if provider_id != "ollama" && provider_id != "custom_openai" && api_key.is_none() {
+        return submit_user_turn_inner(app, state, turn, Vec::new(), my_turn_gen).await;
     }
 
-    let my_turn_gen = state.active_turn_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let prior_history = state
         .chat_history
         .read()
         .map(|g| g.clone())
         .unwrap_or_default();
     let user_text_snapshot = turn.text.clone();
-    let _ = app.emit("mingor://turn-channel", &turn.input_channel);
 
     state.takeover.reset();
     state.kill_switch.arm_for_acting();
@@ -1451,6 +1511,12 @@ async fn run_autonomous_agent(
         .await
         .map_err(|e| format!("Failed connecting to autonomous agent loop: {e}"))?;
 
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("Autonomous agent rejected turn ({status}): {body}"));
+    }
+
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
     let mut assistant_acc = String::new();
@@ -1464,8 +1530,8 @@ async fn run_autonomous_agent(
             if let Some(payload) = line.strip_prefix("data:") {
                 if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(payload.trim()) {
                     handle_stream_side_effects(
-                        &app,
-                        &state,
+                        app,
+                        state,
                         &endpoint_base,
                         &json_val,
                         &mut assistant_acc,
@@ -1476,7 +1542,7 @@ async fn run_autonomous_agent(
         }
     }
 
-    append_chat_history(&state, &user_text_snapshot, &assistant_acc);
+    append_chat_history(state, &user_text_snapshot, &assistant_acc);
     if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
         state.kill_switch.disarm_when_idle();
         let _ = app.emit("mingor://orb-state", "idle");
@@ -1521,8 +1587,32 @@ async fn steer_autonomous_agent(
 async fn submit_user_turn(
     app: AppHandle,
     state: State<'_, AppRuntimeState>,
+    turn: UserTurnPayload,
+    history: Vec<HistoryItem>,
+) -> Result<(), String> {
+    let my_turn_gen = state.active_turn_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let turn_id = turn.turn_id.clone();
+    if turn.input_channel == "text" {
+        let _ = app.emit("mingor://cancel-voice", ());
+    }
+    let _ = app.emit("mingor://orb-state", "thinking");
+    let _ = app.emit("mingor://turn-channel", &turn.input_channel);
+
+    match submit_user_turn_inner(&app, &state, turn, history, my_turn_gen).await {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            emit_turn_error_and_reset(&app, &state, &turn_id, my_turn_gen, &err);
+            Err(err)
+        }
+    }
+}
+
+async fn submit_user_turn_inner(
+    app: &AppHandle,
+    state: &AppRuntimeState,
     mut turn: UserTurnPayload,
     history: Vec<HistoryItem>,
+    my_turn_gen: u64,
 ) -> Result<(), String> {
     let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
 
@@ -1530,15 +1620,12 @@ async fn submit_user_turn(
     let api_key = if provider_id == "ollama" {
         None
     } else {
-        security::secret_store::load_api_key(&provider_id)?
+        let pid_clone = provider_id.clone();
+        tokio::task::spawn_blocking(move || security::secret_store::load_api_key(&pid_clone))
+            .await
+            .map_err(|e| format!("Keychain worker panicked: {e}"))?
+            .map_err(|e| format_secret_store_error(&provider_id, &e))?
     };
-
-    let my_turn_gen = state.active_turn_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    if turn.input_channel == "text" {
-        let _ = app.emit("mingor://cancel-voice", ());
-    }
-    let _ = app.emit("mingor://orb-state", "thinking");
-    let _ = app.emit("mingor://turn-channel", &turn.input_channel);
 
     // Allow Tier 0 deterministic local commands to run even in 0-Key mode
     let maybe_tier0 = cfg.cost_policy.enable_local_tier0_rules
@@ -1546,7 +1633,11 @@ async fn submit_user_turn(
         && turn.text.trim().chars().count() <= 48;
 
     // 0-Key first-minute sandbox: never block users who haven't added an API key yet
-    if provider_id != "ollama" && api_key.is_none() && !maybe_tier0 {
+    if provider_id != "ollama"
+        && provider_id != "custom_openai"
+        && api_key.is_none()
+        && !maybe_tier0
+    {
         let guidance = format!(
             "【0-Key 体验沙盒】已收到指令「{}」（附带 {} 张图，当前执行模式: {}）。\n\n点击悬浮球下方「设置」填入任意国内外模型 API Key（DeepSeek / 通义千问 / 智谱 / Kimi / OpenAI / Claude / Gemini，或切换本地免费 Ollama），即可立刻激活真实流式对话！",
             if turn.text.is_empty() { "图片指令" } else { &turn.text },
@@ -1565,7 +1656,9 @@ async fn submit_user_turn(
             "mingor://chat-stream",
             serde_json::json!({ "type": "done", "turnId": turn.turn_id }),
         );
-        let _ = app.emit("mingor://orb-state", "idle");
+        if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
+            let _ = app.emit("mingor://orb-state", "idle");
+        }
         return Ok(());
     }
 
@@ -1588,22 +1681,9 @@ async fn submit_user_turn(
 
     let host_bridge_url = state.host_bridge_url.read().ok().and_then(|g| g.clone());
 
-    let endpoint = match state.sidecar.get_or_spawn().await {
-        Ok(ep) => ep,
-        Err(err) => {
-            let _ = app.emit(
-                "mingor://chat-stream",
-                serde_json::json!({ "type": "error", "turnId": turn.turn_id, "message": err }),
-            );
-            if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
-                state.kill_switch.disarm_when_idle();
-                let _ = app.emit("mingor://orb-state", "idle");
-            }
-            return Err(err);
-        }
-    };
+    let endpoint = state.sidecar.get_or_spawn().await?;
     let endpoint_base = endpoint.base_url();
-    let response = match state
+    let response = state
         .http
         .post(format!("{endpoint_base}/v1/chat/stream"))
         .header(
@@ -1620,35 +1700,12 @@ async fn submit_user_turn(
         }))
         .send()
         .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            let err_msg = format!("Failed connecting to Agent Core sidecar: {e}");
-            let _ = app.emit(
-                "mingor://chat-stream",
-                serde_json::json!({ "type": "error", "turnId": turn.turn_id, "message": err_msg }),
-            );
-            if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
-                state.kill_switch.disarm_when_idle();
-                let _ = app.emit("mingor://orb-state", "idle");
-            }
-            return Err(err_msg);
-        }
-    };
+        .map_err(|e| format!("Failed connecting to Agent Core sidecar: {e}"))?;
 
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let err_msg = format!("Sidecar rejected turn ({status}): {body}");
-        let _ = app.emit(
-            "mingor://chat-stream",
-            serde_json::json!({ "type": "error", "turnId": turn.turn_id, "message": err_msg }),
-        );
-        if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
-            state.kill_switch.disarm_when_idle();
-            let _ = app.emit("mingor://orb-state", "idle");
-        }
-        return Err(err_msg);
+        return Err(format!("Sidecar rejected turn ({status}): {body}"));
     }
 
     let mut stream = response.bytes_stream();
@@ -1666,8 +1723,8 @@ async fn submit_user_turn(
                 let trimmed = payload.trim();
                 if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(trimmed) {
                     handle_stream_side_effects(
-                        &app,
-                        &state,
+                        app,
+                        state,
                         &endpoint_base,
                         &json_val,
                         &mut assistant_acc,
@@ -1678,7 +1735,7 @@ async fn submit_user_turn(
         }
     }
 
-    append_chat_history(&state, &user_text_snapshot, &assistant_acc);
+    append_chat_history(state, &user_text_snapshot, &assistant_acc);
     if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
         state.kill_switch.disarm_when_idle();
         let _ = app.emit("mingor://orb-state", "idle");
@@ -1713,7 +1770,10 @@ pub fn run() {
         sidecar: Arc::new(SidecarManager::new(session_token.clone())),
         session_token,
         config: shared_config,
-        http: reqwest::Client::new(),
+        http: reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(12))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new()),
         pip_stream_active: Arc::new(AtomicBool::new(false)),
         orb_layout: StdMutex::new(OrbWindowLayoutState::default()),
         chat_history: RwLock::new(Vec::new()),

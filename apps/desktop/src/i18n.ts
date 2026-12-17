@@ -203,6 +203,7 @@ export interface UiMessages {
     ctxPrivacyOff: string;
     ctxSettings: string;
     listeningHint: string;
+    capturingAutoStopHint: string;
     steeringListeningHint: string;
     steeredLabel: (text: string) => string;
     abortedLabel: string;
@@ -454,7 +455,8 @@ const ZH_CN: UiMessages = {
     ctxPrivacyOn: "隐私暂停（闭眼休眠）",
     ctxPrivacyOff: "解除隐私休眠",
     ctxSettings: "打开设置中心...",
-    listeningHint: "正在聆听你的声音...",
+    listeningHint: "请说话，说完停顿自动发送...",
+    capturingAutoStopHint: "收音中（停顿自动发送）...",
     steeringListeningHint: "正在听取插话指令（可说新方向或「停下」）...",
     steeredLabel: (txt) => `↪ 已插话转向：${txt}`,
     abortedLabel: "⏹ 已按指令中止",
@@ -707,7 +709,8 @@ const EN_US: UiMessages = {
     ctxPrivacyOn: "Privacy Sleep",
     ctxPrivacyOff: "Unlock Privacy",
     ctxSettings: "Open Settings...",
-    listeningHint: "Listening...",
+    listeningHint: "Speak now — auto-sends on pause...",
+    capturingAutoStopHint: "Capturing speech (pause to send)...",
     steeringListeningHint: "Listening for steering (say new goal or 'stop')...",
     steeredLabel: (txt) => `↪ Steered: ${txt}`,
     abortedLabel: "⏹ Stopped by instruction",
@@ -960,7 +963,8 @@ const JA_JP: UiMessages = {
     ctxPrivacyOn: "プライバシースリープ",
     ctxPrivacyOff: "プライバシー解除",
     ctxSettings: "設定を開く...",
-    listeningHint: "聞き取り中...",
+    listeningHint: "話してください（話し終えると自動送信）...",
+    capturingAutoStopHint: "音声を収音中（無音で自動送信）...",
     steeringListeningHint: "割り込み指示を聴取中（変更内容や「止めて」）...",
     steeredLabel: (txt) => `↪ 軌道修正：${txt}`,
     abortedLabel: "⏹ 指示により中断",
