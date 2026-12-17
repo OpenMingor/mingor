@@ -76,6 +76,7 @@ export class GeminiDecisionPlaneProvider implements DecisionPlaneProvider {
       apiKey: string;
       model?: string;
       baseUrl?: string;
+      timeoutMs?: number;
     },
   ) {}
 
@@ -106,6 +107,7 @@ export class GeminiDecisionPlaneProvider implements DecisionPlaneProvider {
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(this.options.timeoutMs ?? 1600),
       body: JSON.stringify({
         contents: [{ role: "user", parts }],
         questions: questions.map((q) => ({

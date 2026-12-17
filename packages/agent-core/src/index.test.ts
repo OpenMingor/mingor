@@ -1306,4 +1306,257 @@ describe("@mingor/agent-core", () => {
     expect(streamed).not.toContain('"type":"error"');
     expect(streamed).toContain("已按你的指令中止");
   });
+
+  it("executes native OpenAI/DeepSeek streaming tool_calls end-to-end and passes role=tool results", async () => {
+    const token = "f".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const bridgeCalls: Array<{ action: string; appName?: string; key?: string; text?: string }> = [];
+    const mockBridge = await startMockServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+        action: string;
+        appName?: string;
+        key?: string;
+        text?: string;
+      };
+      bridgeCalls.push(payload);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, output: `OK:${payload.action}` }));
+    });
+
+    const receivedLlmBodies: Array<Record<string, unknown>> = [];
+    let turnNum = 0;
+    const mockLlm = await startMockServer(async (req, res) => {
+      turnNum += 1;
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      receivedLlmBodies.push(
+        JSON.parse(Buffer.concat(chunks).toString("utf-8")) as Record<string, unknown>,
+      );
+
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (turnNum === 1) {
+        // Stream fragmented native tool_calls across multiple SSE frames (DeepSeek / OpenAI format)
+        const frames = [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: "call_1", type: "function", function: { name: "desktop_launch_app", arguments: '{"app' } },
+                  ],
+                },
+              },
+            ],
+          },
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, function: { arguments: 'Name":"Reminders"}' } },
+                    { index: 1, id: "call_2", type: "function", function: { name: "desktop_hotkey", arguments: '{"modifiers":["cmd"],"key":"n"}' } },
+                    { index: 2, id: "call_3", type: "function", function: { name: "desktop_type", arguments: '{"text":"明天十点缴费"}' } },
+                  ],
+                },
+              },
+            ],
+          },
+        ];
+        for (const f of frames) {
+          res.write(`data: ${JSON.stringify(f)}\n\n`);
+        }
+      } else {
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "已为你打开提醒事项并新增：明天十点缴费。" } }] })}\n\n`,
+        );
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const cfg = createDefaultConfig();
+    cfg.actionApprovalPolicy = "auto_allow";
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+
+    const chatRes = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-native-fc-1",
+          inputChannel: "text",
+          text: "帮我增加提醒事项：明天十点缴费",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-deepseek-test",
+        hostBridgeUrl: mockBridge.url,
+      }),
+    });
+
+    const body = await chatRes.text();
+    expect(receivedLlmBodies).toHaveLength(2);
+    // Verify native tools schema was sent on turn 1
+    const firstTools = receivedLlmBodies[0]?.["tools"] as Array<{ function?: { name?: string } }>;
+    expect(Array.isArray(firstTools)).toBe(true);
+    expect(firstTools.some((t) => t.function?.name === "desktop_launch_app")).toBe(true);
+    expect(firstTools.some((t) => t.function?.name === "desktop_screenshot")).toBe(true);
+
+    // Verify real host bridge actions executed in exact order
+    expect(bridgeCalls).toEqual([
+      { action: "launch_app", appName: "Reminders" },
+      { action: "hotkey", modifiers: ["cmd"], key: "n" },
+      { action: "type", text: "明天十点缴费" },
+    ]);
+
+    // Verify turn 2 included standard assistant.tool_calls + role="tool" messages
+    const secondMsgs = receivedLlmBodies[1]?.["messages"] as Array<{ role: string; tool_call_id?: string }>;
+    expect(secondMsgs.some((m) => m.role === "tool" && m.tool_call_id === "call_1")).toBe(true);
+    expect(secondMsgs.some((m) => m.role === "tool" && m.tool_call_id === "call_3")).toBe(true);
+    expect(body).toContain("已为你打开提醒事项并新增：明天十点缴费。");
+  });
+
+  it("self-heals direct XML tool tags like <desktop.launch_app> with drifted parameter names", () => {
+    const raw = `<desktop.launch_app>\n{"name":"Notes","activate":true}\n</desktop.launch_app>`;
+    const parsed = parsePlannedActions(raw);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toEqual({
+      tool: "desktop.launch_app",
+      params: { name: "Notes", activate: true, appName: "Notes" },
+    });
+  });
+
+  it("wires desktop_screenshot vision feedback with 1-step image retention and DecisionPlane routing", async () => {
+    const token = "g".repeat(64);
+    let dpHits = 0;
+    const mockDp = await startMockServer((_req, res) => {
+      dpHits += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          decisions: [
+            { id: "route_target", winner: "host_native", confidence: 0.94 },
+            { id: "needs_screen", winner: true, confidence: 0.9 },
+            { id: "needs_frontier", winner: false, confidence: 0.8 },
+          ],
+        }),
+      );
+    });
+
+    const sidecar = await startAuthenticatedSidecar({
+      sessionToken: token,
+      decisionPlaneBaseUrl: mockDp.url,
+    });
+    cleanups.push(sidecar.close);
+
+    const mockBridge = await startMockServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as { action: string };
+      if (payload.action === "screenshot") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            output: "Captured compressed active screen (1024x640, image/jpeg).",
+            imageBase64: "RkFLRV9KUEVHX0ZSQU1F",
+            imageMimeType: "image/jpeg",
+            width: 1024,
+            height: 640,
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, output: `OK:${payload.action}` }));
+    });
+
+    const llmTurnBodies: Array<string> = [];
+    let step = 0;
+    const mockLlm = await startMockServer(async (req, res) => {
+      step += 1;
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      llmTurnBodies.push(Buffer.concat(chunks).toString("utf-8"));
+
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (step === 1) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: "shot_1", type: "function", function: { name: "desktop_screenshot", arguments: "{}" } },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+      } else if (step === 2) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: "click_1", type: "function", function: { name: "desktop_click", arguments: '{"nx":0.5,"ny":0.5}' } },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+      } else {
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "看屏并点击完成。" } }] })}\n\n`,
+        );
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const cfg = createDefaultConfig();
+    cfg.actionApprovalPolicy = "auto_allow";
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+
+    const res = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-dp-vision-1",
+          inputChannel: "text",
+          text: "帮我看下当前这个界面并点一下中间确认",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-main",
+        decisionPlaneApiKey: "AIza-fake-dp-key",
+        hostBridgeUrl: mockBridge.url,
+      }),
+    });
+
+    const sse = await res.text();
+    expect(dpHits).toBe(1);
+    expect(sse).toContain('"target":"host_native"');
+    expect(sse).toContain("Routed dynamically by DecisionPlane");
+    // Step 2 receives the screenshot; Step 3 strips old screenshot (Token Redline #9)
+    expect(llmTurnBodies[1]).toContain("RkFLRV9KUEVHX0ZSQU1F");
+    expect(llmTurnBodies[2]).not.toContain("RkFLRV9KUEVHX0ZSQU1F");
+    expect(sse).toContain("看屏并点击完成。");
+  });
 });

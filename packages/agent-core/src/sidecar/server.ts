@@ -7,6 +7,7 @@ import {
   GuardedToolExecutor,
   Tier0LocalRuleEngine,
   shouldAutoEscalateToAgentLoop,
+  type RouteTarget,
 } from "@mingor/drivers";
 import {
   ActionSecurityGuard,
@@ -27,6 +28,10 @@ import {
   type DesktopContextSnapshot,
 } from "@mingor/shared";
 import { buildDesktopAwareSystemPrompt } from "../desktopContext.js";
+import {
+  DecisionOrchestrator,
+  GeminiDecisionPlaneProvider,
+} from "../decisionPlane.js";
 import { UnifiedLlmClient } from "../llm/client.js";
 import {
   AutonomousAgentLoop,
@@ -46,6 +51,7 @@ const ChatRequestBodySchema = z.object({
   turn: UserTurnInputSchema,
   config: MingorConfigSchema,
   apiKey: OptionalApiKeySchema,
+  decisionPlaneApiKey: OptionalApiKeySchema,
   desktopContext: DesktopContextSnapshotSchema.optional(),
   hostBridgeUrl: z.string().nullish(),
   history: z
@@ -182,6 +188,7 @@ export async function startAuthenticatedSidecar(options: {
   port?: number;
   llmClient?: UnifiedLlmClient;
   skillStoragePath?: string;
+  decisionPlaneBaseUrl?: string;
 }): Promise<RunningSidecar> {
   if (options.sessionToken.length < 32) {
     throw new Error("Sidecar sessionToken must be at least 32 characters");
@@ -786,6 +793,7 @@ export async function startAuthenticatedSidecar(options: {
           history: body.history,
           desktopContext,
           hostDesktopInvoker,
+          routeTarget: routeDecision.target,
           signal: controller.signal,
           emit: (evt) => writeSseEvent(res, evt),
         });
@@ -831,8 +839,15 @@ export async function startAuthenticatedSidecar(options: {
         return;
       }
 
-      const { turn, config, apiKey, history, desktopContext, hostBridgeUrl } =
-        body;
+      const {
+        turn,
+        config,
+        apiKey,
+        decisionPlaneApiKey,
+        history,
+        desktopContext,
+        hostBridgeUrl,
+      } = body;
       const hostDesktopInvoker = createLoopbackHostInvoker(
         hostBridgeUrl,
         options.sessionToken,
@@ -873,7 +888,88 @@ export async function startAuthenticatedSidecar(options: {
         }
       }
 
-      const routeDecision = router.route(turn, config.executionMode);
+      // Deterministic Skill Cache 0-Token replay interception
+      if (turn.attachments.length === 0 && turn.text.trim().length > 0) {
+        const matchedSkill = skillCache.match(turn.text);
+        if (matchedSkill) {
+          const startedMs = performance.now();
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache",
+            Connection: "keep-alive",
+          });
+          writeSseEvent(res, {
+            type: "tier0_hit",
+            turnId: turn.turnId,
+            ruleId: `skill.${matchedSkill.id}`,
+            actionLabel: `技能缓存直放：${matchedSkill.name}`,
+            latencyMs: Math.max(1, Math.round(performance.now() - startedMs)),
+          });
+          const replayReport = await skillCache.replay(matchedSkill.id, {
+            navigate: async (u) => {
+              if (browserPip.getState() === "closed") {
+                await browserPip.start({ initialUrl: u });
+              } else {
+                await browserPip.navigate(u);
+              }
+            },
+            clickSelector: (sel) => browserPip.clickSelector(sel),
+            typeSelector: (sel, txt, enter) =>
+              browserPip.typeSelector(sel, txt, enter),
+            runBuiltinTool: async (toolName, params) => {
+              const r = await toolExecutor.runBuiltinTool(toolName, params, {
+                turnId: turn.turnId,
+                autoAllowMutating: config.actionApprovalPolicy === "auto_allow",
+              });
+              return { ok: r.ok, output: r.output };
+            },
+          });
+          writeSseEvent(res, {
+            type: "delta",
+            turnId: turn.turnId,
+            text: replayReport.ok
+              ? `已完成技能缓存回放「${matchedSkill.name}」（共 ${replayReport.stepsExecuted} 步，消耗 ${replayReport.tokensSpent} Token）。`
+              : `技能缓存「${matchedSkill.name}」回放未完全成功：${replayReport.logs.slice(-2).join("；")}`,
+          });
+          writeSseEvent(res, { type: "done", turnId: turn.turnId });
+          res.end();
+          return;
+        }
+      }
+
+      // Optional DecisionPlane ultra-fast classification ($0 output billing via Gemini D2)
+      let decisionPlaneTarget: RouteTarget | undefined;
+      const effectiveExecMode = turn.overrideExecutionMode ?? config.executionMode;
+      if (
+        effectiveExecMode === "auto" &&
+        config.modelRouting.decisionPlaneMode !== "disabled" &&
+        decisionPlaneApiKey
+      ) {
+        try {
+          const dp = new DecisionOrchestrator(
+            new GeminiDecisionPlaneProvider({
+              apiKey: decisionPlaneApiKey,
+              baseUrl: options.decisionPlaneBaseUrl,
+              timeoutMs: 1600,
+            }),
+          );
+          const evalRes = await dp.evaluateTurnRouting(
+            turn.text,
+            turn.attachments.length > 0,
+          );
+          if (evalRes.confidence >= 0.6) {
+            decisionPlaneTarget = evalRes.target;
+          }
+        } catch {
+          // Gracefully degrade to local zero-latency heuristic routing
+        }
+      }
+
+      const routeDecision = router.route(
+        turn,
+        config.executionMode,
+        decisionPlaneTarget,
+      );
       const profile = config.modelRouting.simpleMode
         ? config.modelRouting.defaultProfile
         : routeDecision.target === "direct_chat"
@@ -914,9 +1010,13 @@ export async function startAuthenticatedSidecar(options: {
       const controller = new AbortController();
       activeControllers.set(turn.turnId, controller);
 
-      // Automatically escalate web / file / command intents to AutonomousAgentLoop
-      // so users can drive browsers & tools seamlessly from normal text or voice input.
-      if (shouldAutoEscalateToAgentLoop(turn, routeDecision)) {
+      // Automatically escalate desktop / web / file / command intents (or DecisionPlane
+      // action routes) into AutonomousAgentLoop with native Function Calling tools.
+      const escalate =
+        decisionPlaneTarget === "host_native" ||
+        decisionPlaneTarget === "virtual_browser" ||
+        shouldAutoEscalateToAgentLoop(turn, routeDecision);
+      if (escalate) {
         if (activeAutonomousLoops === 0) {
           steeringQueue.drain();
         }
@@ -930,6 +1030,7 @@ export async function startAuthenticatedSidecar(options: {
             history,
             desktopContext,
             hostDesktopInvoker,
+            routeTarget: routeDecision.target,
             signal: controller.signal,
             emit: (evt) => writeSseEvent(res, evt),
           });

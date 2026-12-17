@@ -1809,6 +1809,23 @@ async fn submit_user_turn_inner(
     let desktop_context =
         collect_desktop_context_and_optional_screen(&*state.platform, &cfg, &mut turn);
 
+    let decision_plane_api_key = if cfg.model_routing.decision_plane_mode == "disabled" {
+        None
+    } else if provider_id == "gemini" {
+        api_key.clone()
+    } else if secret_mode == SecretStorageMode::LocalEncrypted {
+        let platform_clone = state.platform.clone();
+        tokio::task::spawn_blocking(move || {
+            security::secret_store::load_api_key(&*platform_clone, secret_mode, "gemini")
+        })
+        .await
+        .ok()
+        .and_then(|res| res.ok())
+        .flatten()
+    } else {
+        None
+    };
+
     let host_bridge_url = state.host_bridge_url.read().ok().and_then(|g| g.clone());
 
     let endpoint = state.sidecar.get_or_spawn().await?;
@@ -1824,6 +1841,7 @@ async fn submit_user_turn_inner(
             "turn": turn,
             "config": cfg,
             "apiKey": api_key,
+            "decisionPlaneApiKey": decision_plane_api_key,
             "history": effective_history,
             "desktopContext": desktop_context,
             "hostBridgeUrl": host_bridge_url,

@@ -5,16 +5,33 @@ import {
   type ModelProfile,
 } from "@mingor/shared";
 
+export interface LlmToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface LlmToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
 export interface LlmMessage {
-  role: "system" | "user" | "assistant";
+  role: "system" | "user" | "assistant" | "tool";
   content: string;
   attachments?: ImageAttachment[];
+  toolCalls?: LlmToolCall[];
+  toolCallId?: string;
+  toolName?: string;
 }
 
 export interface LlmCompletionRequest {
   profile: ModelProfile;
   apiKey?: string;
   messages: LlmMessage[];
+  tools?: LlmToolDefinition[];
+  toolChoice?: "auto" | "none";
   temperature?: number;
   maxTokens?: number;
   enablePromptCaching?: boolean;
@@ -23,6 +40,7 @@ export interface LlmCompletionRequest {
 
 export type LlmStreamChunk =
   | { type: "delta"; text: string }
+  | { type: "tool_call"; call: LlmToolCall }
   | {
       type: "usage";
       inputTokens: number;
@@ -127,8 +145,43 @@ async function* parseSseStream(
   }
 }
 
+function parseToolArgumentsJson(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return { value: parsed };
+  } catch {
+    return {};
+  }
+}
+
 function buildOpenAiMessages(messages: LlmMessage[]): unknown[] {
   return messages.map((msg) => {
+    if (msg.role === "tool") {
+      return {
+        role: "tool",
+        tool_call_id: msg.toolCallId || "call_0",
+        content: msg.content,
+      };
+    }
+    if (msg.role === "assistant" && msg.toolCalls && msg.toolCalls.length > 0) {
+      return {
+        role: "assistant",
+        content: msg.content.length > 0 ? msg.content : null,
+        tool_calls: msg.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: "function",
+          function: {
+            name: tc.name,
+            arguments: JSON.stringify(tc.arguments),
+          },
+        })),
+      };
+    }
     if (!msg.attachments || msg.attachments.length === 0) {
       return { role: msg.role, content: msg.content };
     }
@@ -163,6 +216,17 @@ async function* streamOpenAiCompatible(
     stream: true,
     temperature: req.temperature ?? 0.3,
   };
+  if (req.tools && req.tools.length > 0) {
+    body["tools"] = req.tools.map((t) => ({
+      type: "function",
+      function: {
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+      },
+    }));
+    body["tool_choice"] = req.toolChoice ?? "auto";
+  }
   if (req.maxTokens) {
     body["max_tokens"] = req.maxTokens;
   }
@@ -188,8 +252,32 @@ async function* streamOpenAiCompatible(
     throw new Error("Empty response stream from OpenAI-compatible provider");
   }
 
+  const pendingToolCalls = new Map<
+    number,
+    { id: string; name: string; argsRaw: string }
+  >();
+
+  const flushToolCalls = function* (): Generator<LlmStreamChunk> {
+    const ordered = Array.from(pendingToolCalls.entries()).sort(
+      ([a], [b]) => a - b,
+    );
+    pendingToolCalls.clear();
+    for (const [idx, entry] of ordered) {
+      if (!entry.name.trim()) continue;
+      yield {
+        type: "tool_call",
+        call: {
+          id: entry.id || `call_${idx}_${Date.now()}`,
+          name: entry.name.trim(),
+          arguments: parseToolArgumentsJson(entry.argsRaw),
+        },
+      };
+    }
+  };
+
   for await (const payload of parseSseStream(res.body)) {
     if (payload === "[DONE]") {
+      yield* flushToolCalls();
       yield { type: "done" };
       return;
     }
@@ -201,11 +289,43 @@ async function* streamOpenAiCompatible(
     }
 
     const choices = parsed["choices"] as
-      | Array<{ delta?: { content?: string } }>
+      | Array<{
+          delta?: {
+            content?: string;
+            tool_calls?: Array<{
+              index?: number;
+              id?: string;
+              function?: { name?: string; arguments?: string };
+            }>;
+          };
+        }>
       | undefined;
-    const text = choices?.[0]?.delta?.content;
+    const delta = choices?.[0]?.delta;
+    const text = delta?.content;
     if (typeof text === "string" && text.length > 0) {
       yield { type: "delta", text };
+    }
+    if (Array.isArray(delta?.tool_calls)) {
+      for (let i = 0; i < delta.tool_calls.length; i += 1) {
+        const tc = delta.tool_calls[i];
+        if (!tc) continue;
+        const idx = typeof tc.index === "number" ? tc.index : i;
+        const cur = pendingToolCalls.get(idx) ?? {
+          id: "",
+          name: "",
+          argsRaw: "",
+        };
+        if (typeof tc.id === "string" && tc.id.length > 0) {
+          cur.id = tc.id;
+        }
+        if (typeof tc.function?.name === "string" && tc.function.name.length > 0) {
+          cur.name += tc.function.name;
+        }
+        if (typeof tc.function?.arguments === "string") {
+          cur.argsRaw += tc.function.arguments;
+        }
+        pendingToolCalls.set(idx, cur);
+      }
     }
 
     const usage = parsed["usage"] as
@@ -224,6 +344,7 @@ async function* streamOpenAiCompatible(
       };
     }
   }
+  yield* flushToolCalls();
   yield { type: "done" };
 }
 
@@ -248,35 +369,70 @@ async function* streamOpenAiResponses(
     .map((m) => m.content)
     .join("\n\n");
 
-  const input = req.messages
-    .filter((m) => m.role !== "system")
-    .map((msg) => {
-      if (!msg.attachments || msg.attachments.length === 0) {
-        return {
-          role: msg.role,
-          content: [
-            {
-              type: msg.role === "assistant" ? "output_text" : "input_text",
-              text: msg.content,
-            },
-          ],
-        };
-      }
-      const parts: unknown[] = [{ type: "input_text", text: msg.content }];
-      for (const img of msg.attachments) {
-        parts.push({
-          type: "input_image",
-          image_url: `data:${img.mimeType};base64,${img.base64Data}`,
+  const input: unknown[] = [];
+  for (const msg of req.messages) {
+    if (msg.role === "system") continue;
+    if (msg.role === "tool") {
+      input.push({
+        type: "function_call_output",
+        call_id: msg.toolCallId || "call_0",
+        output: msg.content,
+      });
+      continue;
+    }
+    if (msg.role === "assistant" && msg.toolCalls && msg.toolCalls.length > 0) {
+      if (msg.content.trim().length > 0) {
+        input.push({
+          role: "assistant",
+          content: [{ type: "output_text", text: msg.content }],
         });
       }
-      return { role: msg.role, content: parts };
-    });
+      for (const tc of msg.toolCalls) {
+        input.push({
+          type: "function_call",
+          call_id: tc.id,
+          name: tc.name,
+          arguments: JSON.stringify(tc.arguments),
+        });
+      }
+      continue;
+    }
+    if (!msg.attachments || msg.attachments.length === 0) {
+      input.push({
+        role: msg.role,
+        content: [
+          {
+            type: msg.role === "assistant" ? "output_text" : "input_text",
+            text: msg.content,
+          },
+        ],
+      });
+      continue;
+    }
+    const parts: unknown[] = [{ type: "input_text", text: msg.content }];
+    for (const img of msg.attachments) {
+      parts.push({
+        type: "input_image",
+        image_url: `data:${img.mimeType};base64,${img.base64Data}`,
+      });
+    }
+    input.push({ role: msg.role, content: parts });
+  }
 
   const body: Record<string, unknown> = {
     model: req.profile.model,
     input,
     stream: true,
   };
+  if (req.tools && req.tools.length > 0) {
+    body["tools"] = req.tools.map((t) => ({
+      type: "function",
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    }));
+    body["tool_choice"] = req.toolChoice ?? "auto";
+  }
   if (instructions.length > 0) {
     body["instructions"] = instructions;
   }
@@ -315,6 +471,12 @@ async function* streamOpenAiResponses(
   }
 
   let emittedDelta = false;
+  const emittedCallIds = new Set<string>();
+  const pendingFnCalls = new Map<
+    string,
+    { callId: string; name: string; argsRaw: string }
+  >();
+
   for await (const payload of parseSseStream(res.body)) {
     if (payload === "[DONE]") {
       yield { type: "done" };
@@ -334,11 +496,51 @@ async function* streamOpenAiResponses(
         emittedDelta = true;
         yield { type: "delta", text: delta };
       }
+    } else if (evtType === "response.output_item.added") {
+      const item = evt["item"] as
+        | { id?: string; type?: string; call_id?: string; name?: string; arguments?: string }
+        | undefined;
+      if (item?.type === "function_call" && item.name) {
+        const key = item.id ?? item.call_id ?? `fn_${pendingFnCalls.size}`;
+        pendingFnCalls.set(key, {
+          callId: item.call_id ?? key,
+          name: item.name,
+          argsRaw: item.arguments ?? "",
+        });
+      }
+    } else if (evtType === "response.function_call_arguments.delta") {
+      const itemId = String(evt["item_id"] ?? "");
+      const delta = typeof evt["delta"] === "string" ? evt["delta"] : "";
+      const cur = pendingFnCalls.get(itemId);
+      if (cur) cur.argsRaw += delta;
+    } else if (evtType === "response.function_call_arguments.done") {
+      const itemId = String(evt["item_id"] ?? "");
+      const cur = pendingFnCalls.get(itemId);
+      const argsStr =
+        typeof evt["arguments"] === "string"
+          ? evt["arguments"]
+          : (cur?.argsRaw ?? "");
+      if (cur && !emittedCallIds.has(cur.callId)) {
+        emittedCallIds.add(cur.callId);
+        yield {
+          type: "tool_call",
+          call: {
+            id: cur.callId,
+            name: cur.name,
+            arguments: parseToolArgumentsJson(argsStr),
+          },
+        };
+      }
     } else if (evtType === "response.completed") {
       const resp = evt["response"] as
         | {
             output_text?: string;
             output?: Array<{
+              type?: string;
+              call_id?: string;
+              id?: string;
+              name?: string;
+              arguments?: string;
               content?: Array<{ type?: string; text?: string }>;
             }>;
             usage?: {
@@ -348,6 +550,24 @@ async function* streamOpenAiResponses(
             };
           }
         | undefined;
+      if (resp && Array.isArray(resp.output)) {
+        for (const item of resp.output) {
+          if (item.type === "function_call" && item.name) {
+            const callId = item.call_id ?? item.id ?? `call_${Date.now()}`;
+            if (!emittedCallIds.has(callId)) {
+              emittedCallIds.add(callId);
+              yield {
+                type: "tool_call",
+                call: {
+                  id: callId,
+                  name: item.name,
+                  arguments: parseToolArgumentsJson(item.arguments ?? ""),
+                },
+              };
+            }
+          }
+        }
+      }
       if (!emittedDelta && resp) {
         let fallbackText =
           typeof resp.output_text === "string" ? resp.output_text : "";
@@ -395,25 +615,66 @@ async function* streamAnthropic(
     .map((m) => m.content)
     .join("\n\n");
 
-  const nonSystem = req.messages
-    .filter((m) => m.role !== "system")
-    .map((m) => {
-      if (!m.attachments || m.attachments.length === 0) {
-        return { role: m.role, content: m.content };
+  const nonSystem: Array<{ role: "user" | "assistant"; content: unknown }> = [];
+  for (const m of req.messages) {
+    if (m.role === "system") continue;
+    if (m.role === "tool") {
+      const block = {
+        type: "tool_result",
+        tool_use_id: m.toolCallId || "call_0",
+        content: m.content,
+      };
+      const prev = nonSystem[nonSystem.length - 1];
+      if (prev && prev.role === "user" && Array.isArray(prev.content)) {
+        prev.content.push(block);
+      } else {
+        nonSystem.push({ role: "user", content: [block] });
       }
-      const blocks: unknown[] = [{ type: "text", text: m.content }];
-      for (const img of m.attachments) {
+      continue;
+    }
+    if (m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0) {
+      const blocks: unknown[] = [];
+      if (m.content.trim().length > 0) {
+        blocks.push({ type: "text", text: m.content });
+      }
+      for (const tc of m.toolCalls) {
         blocks.push({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: img.mimeType,
-            data: img.base64Data,
-          },
+          type: "tool_use",
+          id: tc.id,
+          name: tc.name,
+          input: tc.arguments,
         });
       }
-      return { role: m.role, content: blocks };
-    });
+      nonSystem.push({ role: "assistant", content: blocks });
+      continue;
+    }
+    if (!m.attachments || m.attachments.length === 0) {
+      const prev = nonSystem[nonSystem.length - 1];
+      if (m.role === "user" && prev && prev.role === "user" && Array.isArray(prev.content)) {
+        prev.content.push({ type: "text", text: m.content });
+      } else {
+        nonSystem.push({ role: m.role, content: m.content });
+      }
+      continue;
+    }
+    const blocks: unknown[] = [{ type: "text", text: m.content }];
+    for (const img of m.attachments) {
+      blocks.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: img.mimeType,
+          data: img.base64Data,
+        },
+      });
+    }
+    const prev = nonSystem[nonSystem.length - 1];
+    if (m.role === "user" && prev && prev.role === "user" && Array.isArray(prev.content)) {
+      prev.content.push(...blocks);
+    } else {
+      nonSystem.push({ role: m.role, content: blocks });
+    }
+  }
 
   const payload: Record<string, unknown> = {
     model: req.profile.model,
@@ -422,6 +683,17 @@ async function* streamAnthropic(
     stream: true,
     messages: nonSystem,
   };
+
+  if (req.tools && req.tools.length > 0) {
+    payload["tools"] = req.tools.map((t, idx) => ({
+      name: t.name,
+      description: t.description,
+      input_schema: t.parameters,
+      ...(req.enablePromptCaching && idx === req.tools!.length - 1
+        ? { cache_control: { type: "ephemeral" } }
+        : {}),
+    }));
+  }
 
   if (systemText.length > 0) {
     payload["system"] = req.enablePromptCaching
@@ -461,6 +733,10 @@ async function* streamAnthropic(
   let inputTokens = 0;
   let cachedInputTokens = 0;
   let outputTokens = 0;
+  const activeToolBlocks = new Map<
+    number,
+    { id: string; name: string; inputJson: string }
+  >();
 
   for await (const raw of parseSseStream(res.body)) {
     let evt: Record<string, unknown>;
@@ -477,10 +753,48 @@ async function* streamAnthropic(
         | undefined;
       inputTokens = msg?.usage?.input_tokens ?? 0;
       cachedInputTokens = msg?.usage?.cache_read_input_tokens ?? 0;
+    } else if (evtType === "content_block_start") {
+      const idx = typeof evt["index"] === "number" ? evt["index"] : 0;
+      const block = evt["content_block"] as
+        | { type?: string; id?: string; name?: string; input?: Record<string, unknown> }
+        | undefined;
+      if (block?.type === "tool_use" && block.name) {
+        activeToolBlocks.set(idx, {
+          id: block.id ?? `toolu_${idx}_${Date.now()}`,
+          name: block.name,
+          inputJson:
+            block.input && Object.keys(block.input).length > 0
+              ? JSON.stringify(block.input)
+              : "",
+        });
+      }
     } else if (evtType === "content_block_delta") {
-      const delta = evt["delta"] as { text?: string } | undefined;
+      const idx = typeof evt["index"] === "number" ? evt["index"] : 0;
+      const delta = evt["delta"] as
+        | { type?: string; text?: string; partial_json?: string }
+        | undefined;
       if (typeof delta?.text === "string" && delta.text.length > 0) {
         yield { type: "delta", text: delta.text };
+      } else if (
+        delta?.type === "input_json_delta" &&
+        typeof delta.partial_json === "string"
+      ) {
+        const cur = activeToolBlocks.get(idx);
+        if (cur) cur.inputJson += delta.partial_json;
+      }
+    } else if (evtType === "content_block_stop") {
+      const idx = typeof evt["index"] === "number" ? evt["index"] : 0;
+      const doneBlock = activeToolBlocks.get(idx);
+      if (doneBlock) {
+        activeToolBlocks.delete(idx);
+        yield {
+          type: "tool_call",
+          call: {
+            id: doneBlock.id,
+            name: doneBlock.name,
+            arguments: parseToolArgumentsJson(doneBlock.inputJson),
+          },
+        };
       }
     } else if (evtType === "message_delta") {
       const usage = evt["usage"] as { output_tokens?: number } | undefined;
@@ -512,23 +826,53 @@ async function* streamGemini(
     .map((m) => m.content)
     .join("\n\n");
 
-  const contents = req.messages
-    .filter((m) => m.role !== "system")
-    .map((m) => {
-      const parts: unknown[] = [{ text: m.content }];
-      for (const img of m.attachments ?? []) {
+  const contents: unknown[] = [];
+  for (const m of req.messages) {
+    if (m.role === "system") continue;
+    if (m.role === "tool") {
+      contents.push({
+        role: "user",
+        parts: [
+          {
+            functionResponse: {
+              name: m.toolName || "tool",
+              response: { result: m.content },
+            },
+          },
+        ],
+      });
+      continue;
+    }
+    if (m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0) {
+      const parts: unknown[] = [];
+      if (m.content.trim().length > 0) {
+        parts.push({ text: m.content });
+      }
+      for (const tc of m.toolCalls) {
         parts.push({
-          inlineData: {
-            mimeType: img.mimeType,
-            data: img.base64Data,
+          functionCall: {
+            name: tc.name,
+            args: tc.arguments,
           },
         });
       }
-      return {
-        role: m.role === "assistant" ? "model" : "user",
-        parts,
-      };
+      contents.push({ role: "model", parts });
+      continue;
+    }
+    const parts: unknown[] = [{ text: m.content }];
+    for (const img of m.attachments ?? []) {
+      parts.push({
+        inlineData: {
+          mimeType: img.mimeType,
+          data: img.base64Data,
+        },
+      });
+    }
+    contents.push({
+      role: m.role === "assistant" ? "model" : "user",
+      parts,
     });
+  }
 
   const body: Record<string, unknown> = {
     contents,
@@ -537,6 +881,18 @@ async function* streamGemini(
       ...(req.maxTokens ? { maxOutputTokens: req.maxTokens } : {}),
     },
   };
+
+  if (req.tools && req.tools.length > 0) {
+    body["tools"] = [
+      {
+        functionDeclarations: req.tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        })),
+      },
+    ];
+  }
 
   if (systemText.length > 0) {
     body["systemInstruction"] = {
@@ -570,12 +926,39 @@ async function* streamGemini(
     }
 
     const candidates = evt["candidates"] as
-      | Array<{ content?: { parts?: Array<{ text?: string }> } }>
+      | Array<{
+          content?: {
+            parts?: Array<{
+              text?: string;
+              functionCall?: {
+                name?: string;
+                args?: Record<string, unknown>;
+              };
+            }>;
+          };
+        }>
       | undefined;
     const parts = candidates?.[0]?.content?.parts ?? [];
-    for (const part of parts) {
+    for (let pi = 0; pi < parts.length; pi += 1) {
+      const part = parts[pi];
+      if (!part) continue;
       if (typeof part.text === "string" && part.text.length > 0) {
         yield { type: "delta", text: part.text };
+      }
+      if (part.functionCall?.name) {
+        yield {
+          type: "tool_call",
+          call: {
+            id: `gem_call_${Date.now()}_${pi}`,
+            name: part.functionCall.name,
+            arguments:
+              part.functionCall.args &&
+              typeof part.functionCall.args === "object" &&
+              !Array.isArray(part.functionCall.args)
+                ? part.functionCall.args
+                : {},
+          },
+        };
       }
     }
 
@@ -763,26 +1146,34 @@ export class UnifiedLlmClient {
     }
   }
 
-  async completeText(req: LlmCompletionRequest): Promise<{
+  async completeText(
+    req: LlmCompletionRequest,
+    callbacks?: { onDelta?: (text: string) => void },
+  ): Promise<{
     text: string;
+    toolCalls: LlmToolCall[];
     inputTokens: number;
     outputTokens: number;
     cachedInputTokens: number;
   }> {
     let text = "";
+    const toolCalls: LlmToolCall[] = [];
     let inputTokens = 0;
     let outputTokens = 0;
     let cachedInputTokens = 0;
     for await (const chunk of this.streamCompletion(req)) {
       if (chunk.type === "delta") {
         text += chunk.text;
+        callbacks?.onDelta?.(chunk.text);
+      } else if (chunk.type === "tool_call") {
+        toolCalls.push(chunk.call);
       } else if (chunk.type === "usage") {
         inputTokens = chunk.inputTokens;
         outputTokens = chunk.outputTokens;
         cachedInputTokens = chunk.cachedInputTokens;
       }
     }
-    return { text, inputTokens, outputTokens, cachedInputTokens };
+    return { text, toolCalls, inputTokens, outputTokens, cachedInputTokens };
   }
 
   async listModels(

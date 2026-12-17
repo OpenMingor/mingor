@@ -15,7 +15,7 @@ const MAX_BODY_BYTES: usize = 256 * 1024;
 const USER_TAKEOVER_DISTANCE_PX: f64 = 28.0;
 const USER_TAKEOVER_WINDOW_SECS: u64 = 12;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostDesktopActionRequest {
     pub action: String,
@@ -45,15 +45,44 @@ pub struct HostDesktopActionRequest {
     pub delta_y: Option<i32>,
     #[serde(default)]
     pub max_depth: Option<u8>,
+    #[serde(default)]
+    pub max_dimension_px: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostDesktopActionResponse {
     pub ok: bool,
     pub output: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+impl HostDesktopActionResponse {
+    fn ok_text(output: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            output: output.into(),
+            ..Default::default()
+        }
+    }
+
+    fn err_text(code: impl Into<String>, output: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error_code: Some(code.into()),
+            output: output.into(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -315,27 +344,26 @@ fn ensure_safe_for_injection(
 fn format_platform_err(err: PlatformError) -> HostDesktopActionResponse {
     match err {
         PlatformError::PermissionDenied(perm) if perm == "accessibility" => {
-            HostDesktopActionResponse {
-                ok: false,
-                error_code: Some("permission_accessibility".into()),
-                output: "macOS 辅助功能权限未开启，无法读取控件树或模拟键鼠操作。请前往「系统设置 → 隐私与安全性 → 辅助功能」勾选 Mingor（或当前开发终端）后重试。".into(),
-            }
+            HostDesktopActionResponse::err_text(
+                "permission_accessibility",
+                "macOS 辅助功能权限未开启，无法读取控件树或模拟键鼠操作。请前往「系统设置 → 隐私与安全性 → 辅助功能」勾选 Mingor（或当前开发终端）后重试。",
+            )
         }
-        PlatformError::PermissionDenied(perm) => HostDesktopActionResponse {
-            ok: false,
-            error_code: Some(format!("permission_{perm}")),
-            output: format!("OS permission denied for {perm}."),
-        },
-        PlatformError::UserTakeoverDetected => HostDesktopActionResponse {
-            ok: false,
-            error_code: Some("user_takeover".into()),
-            output: "检测到你主动移动了鼠标，Mingor 已立即让出控制权并暂停操作。".into(),
-        },
-        other => HostDesktopActionResponse {
-            ok: false,
-            error_code: Some("platform_error".into()),
-            output: other.to_string(),
-        },
+        PlatformError::PermissionDenied(perm) if perm == "screen_recording" => {
+            HostDesktopActionResponse::err_text(
+                "permission_screen_recording",
+                "macOS 屏幕录制权限未开启，无法截屏看屏。请前往「系统设置 → 隐私与安全性 → 屏幕录制」勾选 Mingor（或当前开发终端）并重启后重试。",
+            )
+        }
+        PlatformError::PermissionDenied(perm) => HostDesktopActionResponse::err_text(
+            format!("permission_{perm}"),
+            format!("OS permission denied for {perm}."),
+        ),
+        PlatformError::UserTakeoverDetected => HostDesktopActionResponse::err_text(
+            "user_takeover",
+            "检测到你主动移动了鼠标，Mingor 已立即让出控制权并暂停操作。",
+        ),
+        other => HostDesktopActionResponse::err_text("platform_error", other.to_string()),
     }
 }
 
@@ -352,11 +380,10 @@ pub fn execute_host_action(
     match req.action.as_str() {
         "list_windows" => {
             if ctx.platform.is_privacy_locked(&blacklist).unwrap_or(false) {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("privacy_locked".into()),
-                    output: "Privacy blacklist app is active; window listing redacted.".into(),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "privacy_locked",
+                    "Privacy blacklist app is active; window listing redacted.",
+                );
             }
             match ctx.platform.list_visible_windows(10) {
                 Ok(wins) => {
@@ -377,14 +404,62 @@ pub fn execute_host_action(
                             }
                         })
                         .collect();
+                    HostDesktopActionResponse::ok_text(if lines.is_empty() {
+                        "No visible external windows detected.".into()
+                    } else {
+                        lines.join("\n")
+                    })
+                }
+                Err(e) => format_platform_err(e),
+            }
+        }
+        "screenshot" => {
+            if ctx.platform.is_privacy_locked(&blacklist).unwrap_or(false) {
+                return HostDesktopActionResponse::err_text(
+                    "privacy_locked",
+                    "Privacy blacklist app is active; screenshot capture blocked.",
+                );
+            }
+            let max_dim = req
+                .max_dimension_px
+                .or_else(|| {
+                    ctx.config
+                        .read()
+                        .ok()
+                        .map(|c| c.cost_policy.max_image_dimension_px)
+                })
+                .unwrap_or(1024)
+                .clamp(640, 1600);
+            match ctx.platform.capture_active_screen(max_dim) {
+                Ok(frame) => {
+                    emit_overlay(
+                        ctx,
+                        ActionOverlayEvent {
+                            id: next_overlay_id("screen"),
+                            kind: "inspect".into(),
+                            nx: None,
+                            ny: None,
+                            label: "Screen Capture".into(),
+                            detail: Some(format!("{}×{}", frame.width, frame.height)),
+                            button: None,
+                            count: None,
+                            delta_x: None,
+                            delta_y: None,
+                            duration_ms: 1000,
+                            timestamp: now_unix_ms(),
+                        },
+                    );
                     HostDesktopActionResponse {
                         ok: true,
+                        output: format!(
+                            "Captured compressed active screen ({}x{}, {}).",
+                            frame.width, frame.height, frame.mime_type
+                        ),
                         error_code: None,
-                        output: if lines.is_empty() {
-                            "No visible external windows detected.".into()
-                        } else {
-                            lines.join("\n")
-                        },
+                        image_base64: Some(frame.base64_data),
+                        image_mime_type: Some(frame.mime_type),
+                        width: Some(frame.width),
+                        height: Some(frame.height),
                     }
                 }
                 Err(e) => format_platform_err(e),
@@ -392,22 +467,20 @@ pub fn execute_host_action(
         }
         "inspect_ui" => {
             if ctx.platform.is_privacy_locked(&blacklist).unwrap_or(false) {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("privacy_locked".into()),
-                    output: "Privacy blacklist app is active; UI tree inspection blocked.".into(),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "privacy_locked",
+                    "Privacy blacklist app is active; UI tree inspection blocked.",
+                );
             }
             let Some(target) = resolve_target_window(
                 &*ctx.platform,
                 req.app_name.as_deref().or(req.target_app.as_deref()),
                 req.app_id.as_deref(),
             ) else {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("no_target".into()),
-                    output: "No active external application window found to inspect.".into(),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "no_target",
+                    "No active external application window found to inspect.",
+                );
             };
 
             match ctx
@@ -452,33 +525,27 @@ pub fn execute_host_action(
                             n.bounds.ny
                         ));
                     }
-                    HostDesktopActionResponse {
-                        ok: true,
-                        error_code: None,
-                        output: lines.join("\n"),
-                    }
+                    HostDesktopActionResponse::ok_text(lines.join("\n"))
                 }
                 Err(e) => format_platform_err(e),
             }
         }
         "focus_app" => {
             if ctx.kill_switch.is_locked() {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("kill_switch".into()),
-                    output: PlatformError::KillSwitchEngaged.to_string(),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "kill_switch",
+                    PlatformError::KillSwitchEngaged.to_string(),
+                );
             }
             let Some(target) = resolve_target_window(
                 &*ctx.platform,
                 req.app_name.as_deref().or(req.target_app.as_deref()),
                 req.app_id.as_deref(),
             ) else {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("no_target".into()),
-                    output: "focus_app requires appName or an active external window.".into(),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "no_target",
+                    "focus_app requires appName or an active external window.",
+                );
             };
             let target_lower = target.app_name.to_lowercase();
             let target_id_lower = target.app_id.to_lowercase();
@@ -486,14 +553,13 @@ pub fn execute_host_action(
                 let r = b.trim().to_lowercase();
                 !r.is_empty() && (target_lower.contains(&r) || target_id_lower.contains(&r))
             }) {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("privacy_locked".into()),
-                    output: format!(
+                return HostDesktopActionResponse::err_text(
+                    "privacy_locked",
+                    format!(
                         "Blocked focus_app: target '{}' is in privacy blacklist.",
                         target.app_name
                     ),
-                };
+                );
             }
             match ctx.platform.restore_focus(&target) {
                 Ok(()) => {
@@ -518,22 +584,20 @@ pub fn execute_host_action(
                             timestamp: now_unix_ms(),
                         },
                     );
-                    HostDesktopActionResponse {
-                        ok: true,
-                        error_code: None,
-                        output: format!("Focused application: {}", target.app_name),
-                    }
+                    HostDesktopActionResponse::ok_text(format!(
+                        "Focused application: {}",
+                        target.app_name
+                    ))
                 }
                 Err(e) => format_platform_err(e),
             }
         }
         "launch_app" => {
             if ctx.kill_switch.is_locked() {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("kill_switch".into()),
-                    output: PlatformError::KillSwitchEngaged.to_string(),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "kill_switch",
+                    PlatformError::KillSwitchEngaged.to_string(),
+                );
             }
             let app_name = req
                 .app_name
@@ -542,24 +606,20 @@ pub fn execute_host_action(
                 .unwrap_or("")
                 .trim();
             if app_name.is_empty() {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("invalid_params".into()),
-                    output: "launch_app requires non-empty appName.".into(),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "invalid_params",
+                    "launch_app requires non-empty appName.",
+                );
             }
             let app_lower = app_name.to_lowercase();
             if blacklist.iter().any(|b| {
                 let r = b.trim().to_lowercase();
                 !r.is_empty() && app_lower.contains(&r)
             }) {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("privacy_locked".into()),
-                    output: format!(
-                        "Blocked launch_app: target '{app_name}' is in privacy blacklist."
-                    ),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "privacy_locked",
+                    format!("Blocked launch_app: target '{app_name}' is in privacy blacklist."),
+                );
             }
             match ctx.platform.launch_app(app_name) {
                 Ok(()) => {
@@ -587,6 +647,10 @@ pub fn execute_host_action(
                                         || (expected_lower == "备忘录"
                                             && (fg_name.contains("notes")
                                                 || fg_id.contains("apple.notes")))
+                                        || ((expected_lower == "提醒事项"
+                                            || expected_lower == "提醒")
+                                            && (fg_name.contains("reminders")
+                                                || fg_id.contains("apple.reminders")))
                                     {
                                         settled_ref = ExternalWindowRef {
                                             app_id: fg.app_id,
@@ -619,29 +683,20 @@ pub fn execute_host_action(
                             timestamp: now_unix_ms(),
                         },
                     );
-                    HostDesktopActionResponse {
-                        ok: true,
-                        error_code: None,
-                        output: format!("Launched application: {app_name}"),
-                    }
+                    HostDesktopActionResponse::ok_text(format!("Launched application: {app_name}"))
                 }
                 Err(e) => format_platform_err(e),
             }
         }
         "click" => {
             let (Some(nx), Some(ny)) = (req.nx, req.ny) else {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("invalid_params".into()),
-                    output: "click requires normalized coordinates nx and ny in [0, 1].".into(),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "invalid_params",
+                    "click requires normalized coordinates nx and ny in [0, 1].",
+                );
             };
             if let Err((code, msg)) = ensure_safe_for_injection(ctx, req.target_app.as_deref()) {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some(code),
-                    output: msg,
-                };
+                return HostDesktopActionResponse::err_text(code, msg);
             }
             let coord = DisplayNormalizedCoord {
                 display_id: "main".into(),
@@ -693,11 +748,9 @@ pub fn execute_host_action(
                     if let Ok(pos) = ctx.platform.get_cursor_position() {
                         ctx.takeover.record_ai_cursor(pos);
                     }
-                    HostDesktopActionResponse {
-                        ok: true,
-                        error_code: None,
-                        output: format!("Clicked ({nx:.3}, {ny:.3}) count={count}"),
-                    }
+                    HostDesktopActionResponse::ok_text(format!(
+                        "Clicked ({nx:.3}, {ny:.3}) count={count}"
+                    ))
                 }
                 Err(e) => format_platform_err(e),
             }
@@ -705,18 +758,13 @@ pub fn execute_host_action(
         "type" => {
             let text = req.text.unwrap_or_default();
             if text.is_empty() {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("invalid_params".into()),
-                    output: "type requires non-empty text.".into(),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "invalid_params",
+                    "type requires non-empty text.",
+                );
             }
             if let Err((code, msg)) = ensure_safe_for_injection(ctx, req.target_app.as_deref()) {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some(code),
-                    output: msg,
-                };
+                return HostDesktopActionResponse::err_text(code, msg);
             }
             ctx.kill_switch.arm_for_acting();
             let char_count = text.chars().count();
@@ -742,11 +790,9 @@ pub fn execute_host_action(
                             timestamp: now_unix_ms(),
                         },
                     );
-                    HostDesktopActionResponse {
-                        ok: true,
-                        error_code: None,
-                        output: format!("Typed {char_count} characters into active window."),
-                    }
+                    HostDesktopActionResponse::ok_text(format!(
+                        "Typed {char_count} characters into active window."
+                    ))
                 }
                 Err(e) => format_platform_err(e),
             }
@@ -754,18 +800,13 @@ pub fn execute_host_action(
         "hotkey" => {
             let key = req.key.unwrap_or_default();
             if key.trim().is_empty() {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("invalid_params".into()),
-                    output: "hotkey requires key name (e.g. 'c', 'return', 'space').".into(),
-                };
+                return HostDesktopActionResponse::err_text(
+                    "invalid_params",
+                    "hotkey requires key name (e.g. 'c', 'return', 'space').",
+                );
             }
             if let Err((code, msg)) = ensure_safe_for_injection(ctx, req.target_app.as_deref()) {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some(code),
-                    output: msg,
-                };
+                return HostDesktopActionResponse::err_text(code, msg);
             }
             ctx.kill_switch.arm_for_acting();
             let res = ctx.platform.press_hotkey(&req.modifiers, &key);
@@ -792,30 +833,22 @@ pub fn execute_host_action(
                             timestamp: now_unix_ms(),
                         },
                     );
-                    HostDesktopActionResponse {
-                        ok: true,
-                        error_code: None,
-                        output: format!(
-                            "Pressed hotkey: {}{}",
-                            if req.modifiers.is_empty() {
-                                String::new()
-                            } else {
-                                format!("{}+", req.modifiers.join("+"))
-                            },
-                            key
-                        ),
-                    }
+                    HostDesktopActionResponse::ok_text(format!(
+                        "Pressed hotkey: {}{}",
+                        if req.modifiers.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{}+", req.modifiers.join("+"))
+                        },
+                        key
+                    ))
                 }
                 Err(e) => format_platform_err(e),
             }
         }
         "scroll" => {
             if let Err((code, msg)) = ensure_safe_for_injection(ctx, req.target_app.as_deref()) {
-                return HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some(code),
-                    output: msg,
-                };
+                return HostDesktopActionResponse::err_text(code, msg);
             }
             let coord = match (req.nx, req.ny) {
                 (Some(nx), Some(ny)) => Some(DisplayNormalizedCoord {
@@ -860,20 +893,15 @@ pub fn execute_host_action(
                     if let Ok(pos) = ctx.platform.get_cursor_position() {
                         ctx.takeover.record_ai_cursor(pos);
                     }
-                    HostDesktopActionResponse {
-                        ok: true,
-                        error_code: None,
-                        output: format!("Scrolled dx={dx}, dy={dy}"),
-                    }
+                    HostDesktopActionResponse::ok_text(format!("Scrolled dx={dx}, dy={dy}"))
                 }
                 Err(e) => format_platform_err(e),
             }
         }
-        other => HostDesktopActionResponse {
-            ok: false,
-            error_code: Some("unknown_action".into()),
-            output: format!("Unsupported host desktop action: {other}"),
-        },
+        other => HostDesktopActionResponse::err_text(
+            "unknown_action",
+            format!("Unsupported host desktop action: {other}"),
+        ),
     }
 }
 
@@ -973,10 +1001,11 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<HostBridgeContext>) {
             let ctx_clone = ctx.clone();
             let result = tokio::task::spawn_blocking(move || execute_host_action(&ctx_clone, req))
                 .await
-                .unwrap_or_else(|e| HostDesktopActionResponse {
-                    ok: false,
-                    error_code: Some("internal".into()),
-                    output: format!("Host bridge worker panicked: {e}"),
+                .unwrap_or_else(|e| {
+                    HostDesktopActionResponse::err_text(
+                        "internal",
+                        format!("Host bridge worker panicked: {e}"),
+                    )
                 });
             let json = serde_json::to_string(&result).unwrap_or_else(|_| r#"{"ok":false}"#.into());
             write_http_response(&mut stream, 200, "OK", &json).await;
@@ -1061,19 +1090,9 @@ mod tests {
             &ctx,
             HostDesktopActionRequest {
                 action: "click".into(),
-                app_name: None,
-                app_id: None,
-                target_app: None,
                 nx: Some(0.5),
                 ny: Some(0.5),
-                button: None,
-                count: None,
-                text: None,
-                modifiers: vec![],
-                key: None,
-                delta_x: None,
-                delta_y: None,
-                max_depth: None,
+                ..Default::default()
             },
         );
         assert!(!res.ok);
@@ -1090,41 +1109,28 @@ mod tests {
             &locked_ctx,
             HostDesktopActionRequest {
                 action: "inspect_ui".into(),
-                app_name: None,
-                app_id: None,
-                target_app: None,
-                nx: None,
-                ny: None,
-                button: None,
-                count: None,
-                text: None,
-                modifiers: vec![],
-                key: None,
-                delta_x: None,
-                delta_y: None,
-                max_depth: None,
+                ..Default::default()
             },
         );
         assert!(!priv_res.ok);
         assert_eq!(priv_res.error_code.as_deref(), Some("privacy_locked"));
+
+        let shot_blocked = execute_host_action(
+            &locked_ctx,
+            HostDesktopActionRequest {
+                action: "screenshot".into(),
+                ..Default::default()
+            },
+        );
+        assert!(!shot_blocked.ok);
+        assert_eq!(shot_blocked.error_code.as_deref(), Some("privacy_locked"));
 
         let launch_blocked = execute_host_action(
             &locked_ctx,
             HostDesktopActionRequest {
                 action: "launch_app".into(),
                 app_name: Some("1Password".into()),
-                app_id: None,
-                target_app: None,
-                nx: None,
-                ny: None,
-                button: None,
-                count: None,
-                text: None,
-                modifiers: vec![],
-                key: None,
-                delta_x: None,
-                delta_y: None,
-                max_depth: None,
+                ..Default::default()
             },
         );
         assert!(!launch_blocked.ok);
@@ -1135,18 +1141,7 @@ mod tests {
             HostDesktopActionRequest {
                 action: "focus_app".into(),
                 app_name: Some("Safari".into()),
-                app_id: None,
-                target_app: None,
-                nx: None,
-                ny: None,
-                button: None,
-                count: None,
-                text: None,
-                modifiers: vec![],
-                key: None,
-                delta_x: None,
-                delta_y: None,
-                max_depth: None,
+                ..Default::default()
             },
         );
         assert!(!focus_kill_blocked.ok);
@@ -1223,19 +1218,12 @@ mod tests {
             &ctx,
             HostDesktopActionRequest {
                 action: "click".into(),
-                app_name: None,
-                app_id: None,
                 target_app: Some("Notes".into()),
                 nx: Some(0.42),
                 ny: Some(0.68),
                 button: Some("left".into()),
                 count: Some(2),
-                text: None,
-                modifiers: vec![],
-                key: None,
-                delta_x: None,
-                delta_y: None,
-                max_depth: None,
+                ..Default::default()
             },
         );
         assert!(click_res.ok);
@@ -1244,19 +1232,10 @@ mod tests {
             &ctx,
             HostDesktopActionRequest {
                 action: "hotkey".into(),
-                app_name: None,
-                app_id: None,
                 target_app: Some("Notes".into()),
-                nx: None,
-                ny: None,
-                button: None,
-                count: None,
-                text: None,
                 modifiers: vec!["cmd".into()],
                 key: Some("n".into()),
-                delta_x: None,
-                delta_y: None,
-                max_depth: None,
+                ..Default::default()
             },
         );
         assert!(hotkey_res.ok);
@@ -1266,19 +1245,9 @@ mod tests {
             &ctx,
             HostDesktopActionRequest {
                 action: "type".into(),
-                app_name: None,
-                app_id: None,
                 target_app: Some("Notes".into()),
-                nx: None,
-                ny: None,
-                button: None,
-                count: None,
                 text: Some(secret_text.into()),
-                modifiers: vec![],
-                key: None,
-                delta_x: None,
-                delta_y: None,
-                max_depth: None,
+                ..Default::default()
             },
         );
         assert!(type_res.ok);
@@ -1289,19 +1258,9 @@ mod tests {
             &ctx,
             HostDesktopActionRequest {
                 action: "click".into(),
-                app_name: None,
-                app_id: None,
-                target_app: None,
                 nx: Some(0.2),
                 ny: Some(0.2),
-                button: None,
-                count: None,
-                text: None,
-                modifiers: vec![],
-                key: None,
-                delta_x: None,
-                delta_y: None,
-                max_depth: None,
+                ..Default::default()
             },
         );
 

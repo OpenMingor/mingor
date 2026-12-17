@@ -71,6 +71,7 @@ const READ_ONLY_TOOLS = new Set([
   "app.open",
   "desktop.inspect_ui",
   "desktop.list_windows",
+  "desktop.screenshot",
   "desktop.focus_app",
   "desktop.launch_app",
   "desktop.scroll",
