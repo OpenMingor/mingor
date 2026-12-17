@@ -50,6 +50,7 @@ import {
   loadAppConfig,
   openDesktopWindow,
   openPermissionSettings,
+  previewActionOverlay,
   replaySkill,
   saveAppConfig,
   saveProviderSecret,
@@ -1067,6 +1068,41 @@ export function SettingsWindow(): React.ReactElement {
                         {label}
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">
+                      {msg.execution.actionOverlay}
+                    </span>
+                    <span className="control-sub">
+                      {msg.execution.actionOverlaySub}
+                    </span>
+                  </div>
+                  <div className="perm-action-group">
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => void previewActionOverlay()}
+                    >
+                      {msg.execution.previewOverlay}
+                    </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={config.showActionOverlay !== false}
+                      className={`toggle-switch ${config.showActionOverlay !== false ? "on" : ""}`}
+                      onClick={() =>
+                        void persistConfig(
+                          {
+                            ...config,
+                            showActionOverlay: !(config.showActionOverlay !== false),
+                          },
+                          msg.execution.actionOverlay,
+                        )
+                      }
+                    />
                   </div>
                 </div>
 

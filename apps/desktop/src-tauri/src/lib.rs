@@ -7,10 +7,11 @@ pub mod sidecar;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, State, WindowEvent,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    Position, Size, State, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -18,7 +19,10 @@ use audio::{NativeAudioEngine, NativeRecordingResult};
 use config::{
     config_file_path, load_config_from_path, save_config_to_path, MingorConfig, ModelProfile,
 };
-use host_bridge::{spawn_host_bridge, HostBridgeContext, TakeoverGuard};
+use host_bridge::{
+    next_overlay_id, now_unix_ms, spawn_host_bridge, ActionOverlayEvent, HostBridgeContext,
+    TakeoverGuard,
+};
 use platform::traits::{
     DesktopContextSnapshot, DesktopPlatform, DesktopWindowInfo, ExternalWindowRef,
     PermissionStatus, PlatformError, SystemPermissionCheck,
@@ -67,6 +71,67 @@ pub struct AppRuntimeState {
     pub chat_history: RwLock<Vec<HistoryItem>>,
     pub takeover: Arc<TakeoverGuard>,
     pub host_bridge_url: RwLock<Option<String>>,
+    pub overlay_hide_gen: Arc<AtomicU64>,
+}
+
+fn dispatch_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>, event: ActionOverlayEvent) {
+    let Some(win) = app.get_webview_window("action-overlay") else {
+        return;
+    };
+
+    if event.kind == "clear" {
+        hide_action_overlay(app, hide_gen);
+        return;
+    }
+
+    // Align strictly to primary monitor physical bounds so DisplayNormalizedCoord
+    // (nx, ny in [0, 1]) maps 1:1 on Retina / high-DPI displays.
+    if let Ok(Some(mon)) = win.primary_monitor() {
+        let pos = mon.position();
+        let sz = mon.size();
+        let _ = win.set_position(Position::Physical(PhysicalPosition::new(pos.x, pos.y)));
+        let _ = win.set_size(Size::Physical(PhysicalSize::new(sz.width, sz.height)));
+    }
+    let _ = win.set_ignore_cursor_events(true);
+    let _ = win.set_focusable(false);
+    let _ = win.set_visible_on_all_workspaces(true);
+    let _ = win.show();
+    let _ = win.emit("mingor://action-overlay", &event);
+
+    let my_gen = hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let hide_after_ms = u64::from(event.duration_ms.clamp(300, 5000)) + 420;
+    let app_clone = app.clone();
+    let gen_clone = hide_gen.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(hide_after_ms)).await;
+        if gen_clone.load(Ordering::SeqCst) == my_gen {
+            if let Some(w) = app_clone.get_webview_window("action-overlay") {
+                let _ = w.hide();
+            }
+        }
+    });
+}
+
+fn hide_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>) {
+    hide_gen.fetch_add(1, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window("action-overlay") {
+        let clear_evt = ActionOverlayEvent {
+            id: next_overlay_id("clear"),
+            kind: "clear".into(),
+            nx: None,
+            ny: None,
+            label: String::new(),
+            detail: None,
+            button: None,
+            count: None,
+            delta_x: None,
+            delta_y: None,
+            duration_ms: 200,
+            timestamp: now_unix_ms(),
+        };
+        let _ = win.emit("mingor://action-overlay", clear_evt);
+        let _ = win.hide();
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -384,8 +449,79 @@ fn save_config(
         let mut guard = state.config.write().map_err(|e| e.to_string())?;
         *guard = new_config.clone();
     }
+    if !new_config.show_action_overlay {
+        hide_action_overlay(&app, &state.overlay_hide_gen);
+    }
     let _ = app.emit("mingor://config-updated", &new_config);
     Ok(new_config)
+}
+
+#[tauri::command]
+async fn preview_action_overlay(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<(), String> {
+    let gen = state.overlay_hide_gen.clone();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        dispatch_action_overlay(
+            &app_clone,
+            &gen,
+            ActionOverlayEvent {
+                id: next_overlay_id("demo-inspect"),
+                kind: "inspect".into(),
+                nx: None,
+                ny: None,
+                label: "Mingor Visual Overlay".into(),
+                detail: Some("Click-through active".into()),
+                button: None,
+                count: None,
+                delta_x: None,
+                delta_y: None,
+                duration_ms: 1400,
+                timestamp: now_unix_ms(),
+            },
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(320)).await;
+        dispatch_action_overlay(
+            &app_clone,
+            &gen,
+            ActionOverlayEvent {
+                id: next_overlay_id("demo-click"),
+                kind: "click".into(),
+                nx: Some(0.52),
+                ny: Some(0.46),
+                label: "Click".into(),
+                detail: Some("Preview Target".into()),
+                button: Some("left".into()),
+                count: Some(1),
+                delta_x: None,
+                delta_y: None,
+                duration_ms: 1650,
+                timestamp: now_unix_ms(),
+            },
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(520)).await;
+        dispatch_action_overlay(
+            &app_clone,
+            &gen,
+            ActionOverlayEvent {
+                id: next_overlay_id("demo-hotkey"),
+                kind: "hotkey".into(),
+                nx: None,
+                ny: None,
+                label: "⌘ + N".into(),
+                detail: Some("Preview Hotkey".into()),
+                button: None,
+                count: None,
+                delta_x: None,
+                delta_y: None,
+                duration_ms: 1550,
+                timestamp: now_unix_ms(),
+            },
+        );
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -513,6 +649,7 @@ async fn trigger_emergency_stop(
 ) -> Result<bool, String> {
     state.kill_switch.trigger_emergency_stop();
     state.takeover.reset();
+    hide_action_overlay(&app, &state.overlay_hide_gen);
     state.sidecar.emergency_stop().await;
     let _ = app.emit("mingor://orb-state", "idle");
     let _ = app.emit(
@@ -1494,14 +1631,14 @@ pub fn run() {
     let kill_switch = Arc::new(KillSwitch::new());
     let shared_config = Arc::new(RwLock::new(initial_cfg));
     let takeover = Arc::new(TakeoverGuard::new());
+    let overlay_hide_gen = Arc::new(AtomicU64::new(0));
 
-    let bridge_ctx = Arc::new(HostBridgeContext {
-        platform: platform.clone(),
-        kill_switch: kill_switch.clone(),
-        config: shared_config.clone(),
-        session_token: session_token.clone(),
-        takeover: takeover.clone(),
-    });
+    let bridge_platform = platform.clone();
+    let bridge_kill_switch = kill_switch.clone();
+    let bridge_config = shared_config.clone();
+    let bridge_token = session_token.clone();
+    let bridge_takeover = takeover.clone();
+    let bridge_overlay_gen = overlay_hide_gen.clone();
 
     let runtime = AppRuntimeState {
         platform,
@@ -1516,6 +1653,7 @@ pub fn run() {
         chat_history: RwLock::new(Vec::new()),
         takeover,
         host_bridge_url: RwLock::new(None),
+        overlay_hide_gen,
     };
 
     let cmd_bar_shortcut: Option<Shortcut> = "CommandOrControl+Shift+Space".parse().ok();
@@ -1548,7 +1686,11 @@ pub fn run() {
             // Keep secondary windows reusable by hiding instead of destroying on close
             WindowEvent::CloseRequested { api, .. } => {
                 let label = window.label();
-                if label == "settings" || label == "command-bar" || label == "pip-stage" {
+                if label == "settings"
+                    || label == "command-bar"
+                    || label == "pip-stage"
+                    || label == "action-overlay"
+                {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -1576,9 +1718,28 @@ pub fn run() {
                 let _ = app.global_shortcut().register(vsc);
             }
 
+            // Harden fullscreen action-overlay window: strictly click-through & non-focusable
+            if let Some(ov) = app.get_webview_window("action-overlay") {
+                let _ = ov.set_ignore_cursor_events(true);
+                let _ = ov.set_focusable(false);
+                let _ = ov.set_visible_on_all_workspaces(true);
+                let _ = ov.hide();
+            }
+
             // Spawn loopback-only authenticated Rust Host Desktop Bridge
             let bridge_app_handle = app.handle().clone();
-            let bridge_ctx_clone = bridge_ctx.clone();
+            let overlay_app_handle = app.handle().clone();
+            let overlay_gen_cb = bridge_overlay_gen.clone();
+            let bridge_ctx_clone = Arc::new(HostBridgeContext {
+                platform: bridge_platform,
+                kill_switch: bridge_kill_switch,
+                config: bridge_config,
+                session_token: bridge_token,
+                takeover: bridge_takeover,
+                on_overlay_event: Some(Arc::new(move |evt| {
+                    dispatch_action_overlay(&overlay_app_handle, &overlay_gen_cb, evt);
+                })),
+            });
             tauri::async_runtime::spawn(async move {
                 if let Ok(url) = spawn_host_bridge(bridge_ctx_clone).await {
                     let state = bridge_app_handle.state::<AppRuntimeState>();
@@ -1608,6 +1769,9 @@ pub fn run() {
                         .unwrap_or(false);
                     if is_locked != was_locked {
                         was_locked = is_locked;
+                        if is_locked {
+                            hide_action_overlay(&app_handle, &state.overlay_hide_gen);
+                        }
                         let _ = app_handle.emit(
                             "mingor://orb-state",
                             if is_locked { "privacy_locked" } else { "idle" },
@@ -1624,6 +1788,7 @@ pub fn run() {
             open_permission_settings,
             load_config,
             save_config,
+            preview_action_overlay,
             sync_orb_window_layout,
             open_window,
             hide_window,

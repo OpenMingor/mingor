@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   createDefaultConfig,
+  type ActionOverlayEvent,
   type AuditEntry,
   type ChatStreamEvent,
   type MingorConfig,
@@ -469,6 +470,20 @@ export async function listenTurnChannel(
   return listen<string>("mingor://turn-channel", (e) =>
     cb(e.payload === "voice" ? "voice" : "text"),
   );
+}
+
+export async function listenActionOverlay(
+  cb: (evt: ActionOverlayEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<ActionOverlayEvent>("mingor://action-overlay", (e) =>
+    cb(e.payload),
+  );
+}
+
+export async function previewActionOverlay(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("preview_action_overlay");
 }
 
 /**

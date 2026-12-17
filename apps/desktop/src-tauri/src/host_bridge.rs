@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -96,12 +97,95 @@ impl TakeoverGuard {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionOverlayEvent {
+    pub id: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nx: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ny: Option<f64>,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta_x: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta_y: Option<i32>,
+    pub duration_ms: u32,
+    pub timestamp: u64,
+}
+
+pub type OverlayEmitter = Arc<dyn Fn(ActionOverlayEvent) + Send + Sync>;
+
+static OVERLAY_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_overlay_id(prefix: &str) -> String {
+    let seq = OVERLAY_EVENT_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+    format!("{prefix}-{seq}")
+}
+
+pub fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn emit_overlay(ctx: &HostBridgeContext, event: ActionOverlayEvent) {
+    let enabled = ctx
+        .config
+        .read()
+        .map(|c| c.show_action_overlay)
+        .unwrap_or(true);
+    if !enabled {
+        return;
+    }
+    if let Some(cb) = &ctx.on_overlay_event {
+        cb(event);
+    }
+}
+
+fn format_hotkey_display(modifiers: &[String], key: &str) -> String {
+    let mut parts: Vec<String> = modifiers
+        .iter()
+        .filter_map(|m| match m.trim().to_lowercase().as_str() {
+            "cmd" | "command" | "meta" | "super" => Some("⌘".into()),
+            "ctrl" | "control" => Some("⌃".into()),
+            "alt" | "option" => Some("⌥".into()),
+            "shift" => Some("⇧".into()),
+            other if !other.is_empty() => Some(other.to_uppercase()),
+            _ => None,
+        })
+        .collect();
+    let k = match key.trim().to_lowercase().as_str() {
+        "return" | "enter" => "↵".into(),
+        "escape" | "esc" => "ESC".into(),
+        "space" => "SPACE".into(),
+        "tab" => "⇥".into(),
+        "backspace" | "delete" => "⌫".into(),
+        "up" | "arrowup" => "↑".into(),
+        "down" | "arrowdown" => "↓".into(),
+        "left" | "arrowleft" => "←".into(),
+        "right" | "arrowright" => "→".into(),
+        other => other.to_uppercase(),
+    };
+    parts.push(k);
+    parts.join(" + ")
+}
+
 pub struct HostBridgeContext {
     pub platform: Arc<dyn DesktopPlatform>,
     pub kill_switch: Arc<KillSwitch>,
     pub config: Arc<RwLock<MingorConfig>>,
     pub session_token: String,
     pub takeover: Arc<TakeoverGuard>,
+    pub on_overlay_event: Option<OverlayEmitter>,
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -331,6 +415,23 @@ pub fn execute_host_action(
                 .get_window_ui_tree(&target, req.max_depth.unwrap_or(5))
             {
                 Ok(tree) => {
+                    emit_overlay(
+                        ctx,
+                        ActionOverlayEvent {
+                            id: next_overlay_id("inspect"),
+                            kind: "inspect".into(),
+                            nx: None,
+                            ny: None,
+                            label: tree.target_app.clone(),
+                            detail: Some(format!("{} UI nodes", tree.nodes.len())),
+                            button: None,
+                            count: None,
+                            delta_x: None,
+                            delta_y: None,
+                            duration_ms: 1100,
+                            timestamp: now_unix_ms(),
+                        },
+                    );
                     let mut lines = vec![format!(
                         "Target App: {} (Title: {}, Nodes: {})",
                         tree.target_app,
@@ -375,6 +476,23 @@ pub fn execute_host_action(
             match ctx.platform.restore_focus(&target) {
                 Ok(()) => {
                     let _ = ctx.platform.record_external_target(target.clone());
+                    emit_overlay(
+                        ctx,
+                        ActionOverlayEvent {
+                            id: next_overlay_id("focus"),
+                            kind: "focus".into(),
+                            nx: None,
+                            ny: None,
+                            label: target.app_name.clone(),
+                            detail: None,
+                            button: None,
+                            count: None,
+                            delta_x: None,
+                            delta_y: None,
+                            duration_ms: 1250,
+                            timestamp: now_unix_ms(),
+                        },
+                    );
                     HostDesktopActionResponse {
                         ok: true,
                         error_code: None,
@@ -406,6 +524,23 @@ pub fn execute_host_action(
                         window_title: String::new(),
                         pid: 0,
                     });
+                    emit_overlay(
+                        ctx,
+                        ActionOverlayEvent {
+                            id: next_overlay_id("launch"),
+                            kind: "focus".into(),
+                            nx: None,
+                            ny: None,
+                            label: app_name.to_string(),
+                            detail: Some("Launch".into()),
+                            button: None,
+                            count: None,
+                            delta_x: None,
+                            delta_y: None,
+                            duration_ms: 1300,
+                            timestamp: now_unix_ms(),
+                        },
+                    );
                     HostDesktopActionResponse {
                         ok: true,
                         error_code: None,
@@ -435,12 +570,43 @@ pub fn execute_host_action(
                 nx,
                 ny,
             };
-            let btn = match req.button.as_deref().unwrap_or("left") {
+            let btn_str = match req.button.as_deref().unwrap_or("left") {
+                "right" => "right",
+                "middle" => "middle",
+                _ => "left",
+            };
+            let btn = match btn_str {
                 "right" => MouseButton::Right,
                 "middle" => MouseButton::Middle,
                 _ => MouseButton::Left,
             };
             let count = req.count.unwrap_or(1).clamp(1, 3);
+            if coord.validate().is_ok() {
+                let click_label = match (btn_str, count) {
+                    ("right", _) => "Right Click",
+                    ("middle", _) => "Middle Click",
+                    (_, 2) => "Double Click",
+                    (_, 3) => "Triple Click",
+                    _ => "Click",
+                };
+                emit_overlay(
+                    ctx,
+                    ActionOverlayEvent {
+                        id: next_overlay_id("click"),
+                        kind: "click".into(),
+                        nx: Some(nx),
+                        ny: Some(ny),
+                        label: click_label.into(),
+                        detail: req.target_app.clone(),
+                        button: Some(btn_str.into()),
+                        count: Some(count),
+                        delta_x: None,
+                        delta_y: None,
+                        duration_ms: 1500,
+                        timestamp: now_unix_ms(),
+                    },
+                );
+            }
             ctx.kill_switch.arm_for_acting();
             let res = ctx.platform.click(&coord, btn, count);
             ctx.kill_switch.disarm_when_idle();
@@ -475,17 +641,35 @@ pub fn execute_host_action(
                 };
             }
             ctx.kill_switch.arm_for_acting();
+            let char_count = text.chars().count();
             let res = ctx.platform.type_text(&text);
             ctx.kill_switch.disarm_when_idle();
             match res {
-                Ok(()) => HostDesktopActionResponse {
-                    ok: true,
-                    error_code: None,
-                    output: format!(
-                        "Typed {} characters into active window.",
-                        text.chars().count()
-                    ),
-                },
+                Ok(()) => {
+                    // Never expose raw typed plaintext in the screen overlay (privacy guard)
+                    emit_overlay(
+                        ctx,
+                        ActionOverlayEvent {
+                            id: next_overlay_id("type"),
+                            kind: "type".into(),
+                            nx: None,
+                            ny: None,
+                            label: format!("{char_count} chars"),
+                            detail: req.target_app.clone(),
+                            button: None,
+                            count: None,
+                            delta_x: None,
+                            delta_y: None,
+                            duration_ms: 1350,
+                            timestamp: now_unix_ms(),
+                        },
+                    );
+                    HostDesktopActionResponse {
+                        ok: true,
+                        error_code: None,
+                        output: format!("Typed {char_count} characters into active window."),
+                    }
+                }
                 Err(e) => format_platform_err(e),
             }
         }
@@ -509,19 +693,38 @@ pub fn execute_host_action(
             let res = ctx.platform.press_hotkey(&req.modifiers, &key);
             ctx.kill_switch.disarm_when_idle();
             match res {
-                Ok(()) => HostDesktopActionResponse {
-                    ok: true,
-                    error_code: None,
-                    output: format!(
-                        "Pressed hotkey: {}{}",
-                        if req.modifiers.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{}+", req.modifiers.join("+"))
+                Ok(()) => {
+                    emit_overlay(
+                        ctx,
+                        ActionOverlayEvent {
+                            id: next_overlay_id("hotkey"),
+                            kind: "hotkey".into(),
+                            nx: None,
+                            ny: None,
+                            label: format_hotkey_display(&req.modifiers, &key),
+                            detail: req.target_app.clone(),
+                            button: None,
+                            count: None,
+                            delta_x: None,
+                            delta_y: None,
+                            duration_ms: 1450,
+                            timestamp: now_unix_ms(),
                         },
-                        key
-                    ),
-                },
+                    );
+                    HostDesktopActionResponse {
+                        ok: true,
+                        error_code: None,
+                        output: format!(
+                            "Pressed hotkey: {}{}",
+                            if req.modifiers.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{}+", req.modifiers.join("+"))
+                            },
+                            key
+                        ),
+                    }
+                }
                 Err(e) => format_platform_err(e),
             }
         }
@@ -543,6 +746,31 @@ pub fn execute_host_action(
             };
             let dx = req.delta_x.unwrap_or(0);
             let dy = req.delta_y.unwrap_or(-5);
+            emit_overlay(
+                ctx,
+                ActionOverlayEvent {
+                    id: next_overlay_id("scroll"),
+                    kind: "scroll".into(),
+                    nx: req.nx.map(|v| v.clamp(0.0, 1.0)),
+                    ny: req.ny.map(|v| v.clamp(0.0, 1.0)),
+                    label: if dy < 0 {
+                        "Scroll Down".into()
+                    } else if dy > 0 {
+                        "Scroll Up".into()
+                    } else if dx < 0 {
+                        "Scroll Left".into()
+                    } else {
+                        "Scroll Right".into()
+                    },
+                    detail: req.target_app.clone(),
+                    button: None,
+                    count: None,
+                    delta_x: Some(dx),
+                    delta_y: Some(dy),
+                    duration_ms: 1200,
+                    timestamp: now_unix_ms(),
+                },
+            );
             ctx.kill_switch.arm_for_acting();
             let res = ctx.platform.scroll(coord.as_ref(), dx, dy);
             ctx.kill_switch.disarm_when_idle();
@@ -720,6 +948,7 @@ mod tests {
             config: Arc::new(RwLock::new(MingorConfig::default())),
             session_token: "a".repeat(64),
             takeover: Arc::new(TakeoverGuard::new()),
+            on_overlay_event: None,
         })
     }
 
@@ -836,5 +1065,130 @@ mod tests {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .contains("Notes"));
+    }
+
+    #[test]
+    fn host_bridge_emits_overlay_events_without_leaking_typed_plaintext() {
+        let events: Arc<Mutex<Vec<ActionOverlayEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+
+        let ctx = Arc::new(HostBridgeContext {
+            platform: Arc::new(MockPlatform::new(ForegroundAppInfo {
+                app_id: "com.apple.Notes".into(),
+                app_name: "Notes".into(),
+                window_title: "Draft".into(),
+                is_mingor_self: false,
+                pid: 400,
+            })),
+            kill_switch: Arc::new(KillSwitch::new()),
+            config: Arc::new(RwLock::new(MingorConfig::default())),
+            session_token: "b".repeat(64),
+            takeover: Arc::new(TakeoverGuard::new()),
+            on_overlay_event: Some(Arc::new(move |evt| {
+                if let Ok(mut g) = captured.lock() {
+                    g.push(evt);
+                }
+            })),
+        });
+
+        let click_res = execute_host_action(
+            &ctx,
+            HostDesktopActionRequest {
+                action: "click".into(),
+                app_name: None,
+                app_id: None,
+                target_app: Some("Notes".into()),
+                nx: Some(0.42),
+                ny: Some(0.68),
+                button: Some("left".into()),
+                count: Some(2),
+                text: None,
+                modifiers: vec![],
+                key: None,
+                delta_x: None,
+                delta_y: None,
+                max_depth: None,
+            },
+        );
+        assert!(click_res.ok);
+
+        let hotkey_res = execute_host_action(
+            &ctx,
+            HostDesktopActionRequest {
+                action: "hotkey".into(),
+                app_name: None,
+                app_id: None,
+                target_app: Some("Notes".into()),
+                nx: None,
+                ny: None,
+                button: None,
+                count: None,
+                text: None,
+                modifiers: vec!["cmd".into()],
+                key: Some("n".into()),
+                delta_x: None,
+                delta_y: None,
+                max_depth: None,
+            },
+        );
+        assert!(hotkey_res.ok);
+
+        let secret_text = "super-secret-password-999";
+        let type_res = execute_host_action(
+            &ctx,
+            HostDesktopActionRequest {
+                action: "type".into(),
+                app_name: None,
+                app_id: None,
+                target_app: Some("Notes".into()),
+                nx: None,
+                ny: None,
+                button: None,
+                count: None,
+                text: Some(secret_text.into()),
+                modifiers: vec![],
+                key: None,
+                delta_x: None,
+                delta_y: None,
+                max_depth: None,
+            },
+        );
+        assert!(type_res.ok);
+
+        // Disable overlay and confirm zero extra events are emitted
+        ctx.config.write().unwrap().show_action_overlay = false;
+        let _ = execute_host_action(
+            &ctx,
+            HostDesktopActionRequest {
+                action: "click".into(),
+                app_name: None,
+                app_id: None,
+                target_app: None,
+                nx: Some(0.2),
+                ny: Some(0.2),
+                button: None,
+                count: None,
+                text: None,
+                modifiers: vec![],
+                key: None,
+                delta_x: None,
+                delta_y: None,
+                max_depth: None,
+            },
+        );
+
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].kind, "click");
+        assert_eq!(recorded[0].nx, Some(0.42));
+        assert_eq!(recorded[0].ny, Some(0.68));
+        assert_eq!(recorded[0].label, "Double Click");
+
+        assert_eq!(recorded[1].kind, "hotkey");
+        assert_eq!(recorded[1].label, "⌘ + N");
+
+        assert_eq!(recorded[2].kind, "type");
+        assert!(!recorded[2].label.contains(secret_text));
+        assert!(recorded[2].label.contains("25 chars"));
     }
 }

@@ -123,6 +123,7 @@ export const MingorConfigSchema = z.object({
   outputMode: OutputModeSchema,
   executionMode: ExecutionModeSchema,
   actionApprovalPolicy: ActionApprovalPolicySchema.default("always_ask"),
+  showActionOverlay: z.boolean().default(true),
   micTriggerMode: MicTriggerModeSchema,
   orbThemeId: z.string().min(1),
   orbSizePx: z.number().int().min(44).max(128),
@@ -186,6 +187,7 @@ export function createDefaultConfig(): MingorConfig {
     outputMode: "smart_follow",
     executionMode: "auto",
     actionApprovalPolicy: "always_ask",
+    showActionOverlay: true,
     micTriggerMode: "push_to_talk",
     orbThemeId: "mist-wisp",
     orbSizePx: 76,
@@ -270,6 +272,33 @@ export const ApprovalRequestSchema = z.object({
   createdAt: z.number().nonnegative(),
 });
 export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
+
+export const ActionOverlayKindSchema = z.enum([
+  "click",
+  "type",
+  "hotkey",
+  "scroll",
+  "focus",
+  "inspect",
+  "clear",
+]);
+export type ActionOverlayKind = z.infer<typeof ActionOverlayKindSchema>;
+
+export const ActionOverlayEventSchema = z.object({
+  id: z.string().min(1),
+  kind: ActionOverlayKindSchema,
+  nx: z.number().min(0).max(1).optional(),
+  ny: z.number().min(0).max(1).optional(),
+  label: z.string().max(120),
+  detail: z.string().max(180).optional(),
+  button: z.enum(["left", "right", "middle"]).optional(),
+  count: z.number().int().min(1).max(3).optional(),
+  deltaX: z.number().int().optional(),
+  deltaY: z.number().int().optional(),
+  durationMs: z.number().int().min(200).max(5000).default(1500),
+  timestamp: z.number().nonnegative(),
+});
+export type ActionOverlayEvent = z.infer<typeof ActionOverlayEventSchema>;
 
 export const SidecarAuthFrameSchema = z.object({
   type: z.literal("auth"),

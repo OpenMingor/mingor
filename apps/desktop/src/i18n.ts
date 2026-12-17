@@ -85,6 +85,9 @@ export interface UiMessages {
     ptt: string;
     toggle: string;
     continuous: string;
+    actionOverlay: string;
+    actionOverlaySub: string;
+    previewOverlay: string;
     shortcuts: string;
     scCommand: string;
     scVoice: string;
@@ -316,6 +319,9 @@ const ZH_CN: UiMessages = {
     ptt: "按住说话",
     toggle: "单击开关",
     continuous: "全双工",
+    actionOverlay: "屏幕操作标注",
+    actionOverlaySub: "全屏鼠标穿透光环、点击波纹与键帽实时提示",
+    previewOverlay: "演示标注",
     shortcuts: "全局快捷键",
     scCommand: "⌘⇧Space 指令",
     scVoice: "⌥Space 语音",
@@ -555,6 +561,9 @@ const EN_US: UiMessages = {
     ptt: "Push-to-Talk",
     toggle: "Toggle",
     continuous: "Continuous",
+    actionOverlay: "Action Screen Overlay",
+    actionOverlaySub: "Click-through click ripples, keycaps, and edge glow",
+    previewOverlay: "Preview",
     shortcuts: "Global Hotkeys",
     scCommand: "⌘⇧Space Command",
     scVoice: "⌥Space Voice",
@@ -794,6 +803,9 @@ const JA_JP: UiMessages = {
     ptt: "長押し通話",
     toggle: "クリック切替",
     continuous: "常時対話",
+    actionOverlay: "画面操作オーバーレイ",
+    actionOverlaySub: "クリック透過の波紋・キーキャップ・エッジ発光表示",
+    previewOverlay: "プレビュー",
     shortcuts: "ショートカット",
     scCommand: "⌘⇧Space コマンド",
     scVoice: "⌥Space 音声",

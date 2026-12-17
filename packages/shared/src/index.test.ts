@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ActionOverlayEventSchema,
   DisplayNormalizedCoordSchema,
   MingorConfigSchema,
   MingorSkillSchema,
@@ -126,5 +127,33 @@ describe("@mingor/shared schemas", () => {
     expect(classifySteeringIntent("不用 Safari，换成 Chrome")).toBe("steer");
     expect(classifySteeringIntent("actually switch to Notes")).toBe("steer");
     expect(classifySteeringIntent("帮我多查一下高铁票")).toBe("steer");
+  });
+
+  it("validates ActionOverlayEvent contract and defaults showActionOverlay to true", () => {
+    const cfg = createDefaultConfig();
+    expect(cfg.showActionOverlay).toBe(true);
+
+    const parsed = ActionOverlayEventSchema.parse({
+      id: "click-1",
+      kind: "click",
+      nx: 0.45,
+      ny: 0.62,
+      label: "Click",
+      button: "left",
+      count: 1,
+      timestamp: Date.now(),
+    });
+    expect(parsed.durationMs).toBe(1500);
+
+    expect(() =>
+      ActionOverlayEventSchema.parse({
+        id: "bad-1",
+        kind: "click",
+        nx: 1.5,
+        ny: 0.5,
+        label: "Click",
+        timestamp: Date.now(),
+      }),
+    ).toThrow();
   });
 });

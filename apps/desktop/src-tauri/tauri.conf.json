@@ -71,6 +71,21 @@
         "alwaysOnTop": false,
         "center": true,
         "visible": false
+      },
+      {
+        "label": "action-overlay",
+        "title": "Mingor Action Overlay",
+        "url": "index.html?window=action-overlay",
+        "width": 1280,
+        "height": 800,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "shadow": false,
+        "focus": false,
+        "visible": false,
+        "skipTaskbar": true
       }
     ],
     "security": {

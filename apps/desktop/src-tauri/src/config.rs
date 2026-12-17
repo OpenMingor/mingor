@@ -145,6 +145,8 @@ pub struct MingorConfig {
     pub execution_mode: String,
     #[serde(default = "default_approval_policy")]
     pub action_approval_policy: String,
+    #[serde(default = "default_true")]
+    pub show_action_overlay: bool,
     pub mic_trigger_mode: String,
     pub orb_theme_id: String,
     pub orb_size_px: u32,
@@ -167,6 +169,7 @@ impl Default for MingorConfig {
             output_mode: "smart_follow".into(),
             execution_mode: "auto".into(),
             action_approval_policy: default_approval_policy(),
+            show_action_overlay: true,
             mic_trigger_mode: "push_to_talk".into(),
             orb_theme_id: "mist-wisp".into(),
             orb_size_px: 76,
