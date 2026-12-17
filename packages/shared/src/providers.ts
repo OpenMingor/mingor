@@ -208,6 +208,8 @@ export function createDefaultModelRoutingConfig(): ModelRoutingConfig {
 }
 
 export const AmbientHudStyleSchema = z.enum([
+  "pill",
+  "canvas_text",
   "subtitle",
   "editorial",
   "spotlight",
@@ -224,18 +226,43 @@ export const AmbientHudToneSchema = z.enum([
 ]);
 export type AmbientHudTone = z.infer<typeof AmbientHudToneSchema>;
 
-export const AmbientHudFontScaleSchema = z.enum(["sm", "md", "lg", "xl"]);
+export const AmbientHudFontScaleSchema = z.enum([
+  "sm",
+  "md",
+  "lg",
+  "xl",
+  "giant",
+]);
 export type AmbientHudFontScale = z.infer<typeof AmbientHudFontScaleSchema>;
 
-export const AmbientHudPositionSchema = z.enum(["bottom", "center", "top"]);
+export const AmbientHudPositionSchema = z.enum([
+  "top",
+  "center",
+  "bottom",
+  "top_left",
+  "top_right",
+  "bottom_left",
+  "bottom_right",
+  "full_canvas",
+  "custom",
+]);
 export type AmbientHudPosition = z.infer<typeof AmbientHudPositionSchema>;
+
+export const AmbientHudAlignSchema = z.enum(["left", "center"]);
+export type AmbientHudAlign = z.infer<typeof AmbientHudAlignSchema>;
 
 export const AmbientStageDirectiveSchema = z.object({
   id: z.string().min(1).optional(),
-  style: AmbientHudStyleSchema.default("editorial"),
+  style: AmbientHudStyleSchema.default("canvas_text"),
   tone: AmbientHudToneSchema.default("neutral"),
-  fontScale: AmbientHudFontScaleSchema.default("md"),
-  position: AmbientHudPositionSchema.default("bottom"),
+  fontScale: AmbientHudFontScaleSchema.default("lg"),
+  position: AmbientHudPositionSchema.default("center"),
+  /** Optional free spatial anchor in [0, 1] when position="custom" */
+  nx: z.number().min(0.05).max(0.95).optional(),
+  ny: z.number().min(0.05).max(0.95).optional(),
+  /** Optional preferred width in logical px (320..1240) */
+  maxWidthPx: z.number().int().min(260).max(1280).optional(),
+  align: AmbientHudAlignSchema.default("center"),
   title: z.string().max(120).optional(),
   content: z.string().min(1),
   /** Auto-dismiss timer in ms (0 = persist until user dismisses or replies) */
@@ -245,6 +272,12 @@ export const AmbientStageDirectiveSchema = z.object({
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/)
     .optional(),
+  textColorHex: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .optional(),
+  /** Optional subtle dim backdrop opacity (0 = pure transparent over desktop, up to 0.65) */
+  backdropDim: z.number().min(0).max(0.65).default(0),
 });
 export type AmbientStageDirective = z.infer<typeof AmbientStageDirectiveSchema>;
 

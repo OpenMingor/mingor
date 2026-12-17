@@ -987,13 +987,15 @@ export async function startAuthenticatedSidecar(options: {
             type: "stage_present",
             turnId: turn.turnId,
             presentation: {
-              style: "subtitle",
+              style: "pill",
               tone: "emerald",
-              fontScale: "lg",
-              position: "bottom",
+              fontScale: "md",
+              position: "top",
+              align: "center",
               content: hit.action.reply,
-              durationMs: 4500,
+              durationMs: 4200,
               autoDismiss: true,
+              backdropDim: 0,
             },
           });
           writeSseEvent(res, {
@@ -1127,13 +1129,15 @@ export async function startAuthenticatedSidecar(options: {
           type: "stage_present",
           turnId: turn.turnId,
           presentation: {
-            style: "spotlight",
+            style: "editorial",
             tone: "amber",
             fontScale: "md",
-            position: "bottom",
+            position: "center",
+            align: "left",
             content: sandboxMsg,
             durationMs: 0,
             autoDismiss: false,
+            backdropDim: 0,
           },
         });
         writeSseEvent(res, {

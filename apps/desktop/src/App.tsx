@@ -40,10 +40,44 @@ export function App(): React.ReactElement {
       : new URLSearchParams();
   const showDesktopBackdrop =
     inBrowserPreview && params.get("backdrop") === "desktop";
+  const showLightBackdrop =
+    inBrowserPreview && params.get("backdrop") === "light";
   const hidePreviewChrome = inBrowserPreview && params.get("chrome") === "0";
 
   return (
     <>
+      {showLightBackdrop && (
+        <div className="preview-light-backdrop" aria-hidden="true">
+          <div className="preview-menubar light">
+            <div className="preview-menubar-left">
+              <span className="preview-apple"></span>
+              <strong>Finder</strong>
+              <span>File</span>
+              <span>Edit</span>
+              <span>View</span>
+              <span>Go</span>
+              <span>Window</span>
+              <span>Help</span>
+            </div>
+            <div className="preview-menubar-right">
+              <span>Wi‑Fi</span>
+              <span>100%</span>
+              <span>Thu 15:36</span>
+            </div>
+          </div>
+
+          <div className="preview-light-ribbon one" />
+          <div className="preview-light-ribbon two" />
+          <div className="preview-light-dock">
+            <span className="dock-dot d1" />
+            <span className="dock-dot d2" />
+            <span className="dock-dot d3" />
+            <span className="dock-dot d4" />
+            <span className="dock-dot d5" />
+          </div>
+        </div>
+      )}
+
       {showDesktopBackdrop && (
         <div className="preview-desktop-backdrop" aria-hidden="true">
           <div className="preview-menubar">

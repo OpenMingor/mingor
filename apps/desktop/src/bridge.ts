@@ -124,19 +124,30 @@ export async function hideDesktopWindow(
   await invoke("hide_window", { label });
 }
 
+export interface AmbientStagePlacement {
+  position:
+    | "top"
+    | "center"
+    | "bottom"
+    | "top_left"
+    | "top_right"
+    | "bottom_left"
+    | "bottom_right"
+    | "full_canvas"
+    | "custom";
+  nx?: number;
+  ny?: number;
+  widthPx?: number;
+  heightPx?: number;
+  focus?: boolean;
+  clickThrough?: boolean;
+}
+
 export async function showAmbientStage(
-  position: "bottom" | "center" | "top" = "bottom",
-  focus = false,
-  clickThrough = false,
-  heightPx?: number,
+  placement: AmbientStagePlacement,
 ): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke("show_ambient_stage", {
-    position,
-    focus,
-    clickThrough,
-    heightPx,
-  });
+  await invoke("show_ambient_stage", { placement });
 }
 
 export async function hideAmbientStage(): Promise<void> {

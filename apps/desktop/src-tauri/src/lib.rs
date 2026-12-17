@@ -145,17 +145,29 @@ fn hide_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>) {
     });
 }
 
-const AMBIENT_STAGE_W: f64 = 780.0;
-const AMBIENT_STAGE_H: f64 = 440.0;
+const AMBIENT_STAGE_DEFAULT_W: f64 = 780.0;
+const AMBIENT_STAGE_DEFAULT_H: f64 = 440.0;
 
-fn show_ambient_stage_window(
-    app: &AppHandle,
-    position: &str,
-    focus: bool,
-    click_through: bool,
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AmbientStagePlacement {
+    #[serde(default = "default_stage_pos")]
+    position: String,
+    nx: Option<f64>,
+    ny: Option<f64>,
+    width_px: Option<f64>,
     height_px: Option<f64>,
-) {
-    let pos_owned = position.to_string();
+    #[serde(default)]
+    focus: bool,
+    #[serde(default)]
+    click_through: bool,
+}
+
+fn default_stage_pos() -> String {
+    "center".into()
+}
+
+fn show_ambient_stage_window(app: &AppHandle, placement: AmbientStagePlacement) {
     let app_main = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(win) = app_main.get_webview_window("ambient-stage") else {
@@ -174,23 +186,52 @@ fn show_ambient_stage_window(
         } else {
             (0.0, 0.0, 1440.0, 900.0)
         };
-        let stage_w = AMBIENT_STAGE_W.min((mon_w - 48.0).max(520.0));
-        let max_h = AMBIENT_STAGE_H.min((mon_h - 96.0).max(240.0));
-        let stage_h = height_px.unwrap_or(max_h).clamp(72.0, max_h);
-        let target_x = mon_x + ((mon_w - stage_w) / 2.0).max(16.0);
-        let target_y = match pos_owned.as_str() {
-            "top" => mon_y + 56.0,
-            "center" => mon_y + ((mon_h - stage_h) / 2.0).max(48.0),
-            _ => mon_y + (mon_h - stage_h - 48.0).max(48.0),
+
+        let is_full_canvas = placement.position == "full_canvas";
+        let (stage_w, stage_h, target_x, target_y) = if is_full_canvas {
+            (mon_w, mon_h, mon_x, mon_y)
+        } else {
+            let max_w = (mon_w - 48.0).max(360.0);
+            let max_h = (mon_h - 96.0).max(200.0);
+            let w = placement
+                .width_px
+                .unwrap_or(AMBIENT_STAGE_DEFAULT_W)
+                .clamp(240.0, max_w);
+            let h = placement
+                .height_px
+                .unwrap_or(AMBIENT_STAGE_DEFAULT_H)
+                .clamp(68.0, max_h);
+            let pad_x = 44.0;
+            let pad_top = 56.0;
+            let pad_bottom = 52.0;
+
+            let (tx, ty) = match placement.position.as_str() {
+                "top" => (mon_x + (mon_w - w) / 2.0, mon_y + pad_top),
+                "bottom" => (mon_x + (mon_w - w) / 2.0, mon_y + mon_h - h - pad_bottom),
+                "top_left" => (mon_x + pad_x, mon_y + pad_top),
+                "top_right" => (mon_x + mon_w - w - pad_x, mon_y + pad_top),
+                "bottom_left" => (mon_x + pad_x, mon_y + mon_h - h - pad_bottom),
+                "bottom_right" => (mon_x + mon_w - w - pad_x, mon_y + mon_h - h - pad_bottom),
+                "custom" => {
+                    let nx = placement.nx.unwrap_or(0.5).clamp(0.05, 0.95);
+                    let ny = placement.ny.unwrap_or(0.5).clamp(0.05, 0.95);
+                    (mon_x + mon_w * nx - w / 2.0, mon_y + mon_h * ny - h / 2.0)
+                }
+                _ => (mon_x + (mon_w - w) / 2.0, mon_y + (mon_h - h) / 2.0),
+            };
+            let clamped_x = tx.clamp(mon_x + 16.0, (mon_x + mon_w - w - 16.0).max(mon_x + 16.0));
+            let clamped_y = ty.clamp(mon_y + 36.0, (mon_y + mon_h - h - 24.0).max(mon_y + 36.0));
+            (w, h, clamped_x, clamped_y)
         };
+
         let _ = win.set_shadow(false);
-        let _ = win.set_ignore_cursor_events(click_through);
-        let _ = win.set_focusable(!click_through);
+        let _ = win.set_ignore_cursor_events(placement.click_through);
+        let _ = win.set_focusable(!placement.click_through);
         let _ = win.set_size(Size::Logical(LogicalSize::new(stage_w, stage_h)));
         let _ = win.set_position(Position::Logical(LogicalPosition::new(target_x, target_y)));
         let _ = win.set_visible_on_all_workspaces(true);
         let _ = win.show();
-        if focus && !click_through {
+        if placement.focus && !placement.click_through {
             let _ = win.set_focus();
         }
     });
@@ -819,20 +860,8 @@ fn trigger_voice_from_ui(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn show_ambient_stage(
-    app: AppHandle,
-    position: Option<String>,
-    focus: Option<bool>,
-    click_through: Option<bool>,
-    height_px: Option<f64>,
-) -> Result<(), String> {
-    show_ambient_stage_window(
-        &app,
-        position.as_deref().unwrap_or("bottom"),
-        focus.unwrap_or(false),
-        click_through.unwrap_or(false),
-        height_px,
-    );
+fn show_ambient_stage(app: AppHandle, placement: AmbientStagePlacement) -> Result<(), String> {
+    show_ambient_stage_window(&app, placement);
     Ok(())
 }
 
@@ -843,21 +872,9 @@ fn hide_ambient_stage(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn emit_ambient_voice_subtitle(
-    app: AppHandle,
-    state: State<'_, AppRuntimeState>,
-    text: String,
-    active: bool,
-) -> Result<(), String> {
-    let use_canvas = state
-        .config
-        .read()
-        .map(|c| c.hud_display_mode == "ambient_canvas")
-        .unwrap_or(true);
-    if use_canvas && active && !text.trim().is_empty() {
-        // Live voice subtitles stay strictly click-through and compact so user/OS clicks pass unobstructed
-        show_ambient_stage_window(&app, "bottom", false, true, Some(84.0));
-    }
+fn emit_ambient_voice_subtitle(app: AppHandle, text: String, active: bool) -> Result<(), String> {
+    // Voice transcripts stay exclusively inside the Orb's own top capsule;
+    // keep this event for listeners without waking the spatial output stage.
     let _ = app.emit(
         "mingor://ambient-voice-subtitle",
         serde_json::json!({ "text": text, "active": active }),
@@ -1588,29 +1605,75 @@ fn handle_stream_side_effects(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if use_ambient_canvas || hard_confirm {
-                show_ambient_stage_window(app, "center", true, false, Some(330.0));
+                show_ambient_stage_window(
+                    app,
+                    AmbientStagePlacement {
+                        position: "center".into(),
+                        nx: None,
+                        ny: None,
+                        width_px: Some(680.0),
+                        height_px: Some(340.0),
+                        focus: true,
+                        click_through: false,
+                    },
+                );
             }
         }
         "stage_narration" => {
-            if use_ambient_canvas {
-                // Keep live execution narration strictly click-through and compact so
-                // desktop_click / desktop_scroll NEVER hit our own overlay window!
-                show_ambient_stage_window(app, "bottom", false, true, Some(84.0));
-            }
+            // Execution status & live narration stay inside the floating Orb capsule;
+            // only final outputs project onto the spatial canvas.
         }
         "stage_present" => {
             if use_ambient_canvas {
-                let pos = json_val
-                    .get("presentation")
+                let pres = json_val.get("presentation");
+                let pos = pres
                     .and_then(|p| p.get("position"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("bottom");
-                show_ambient_stage_window(app, pos, false, false, Some(220.0));
+                    .unwrap_or("center")
+                    .to_string();
+                let nx = pres.and_then(|p| p.get("nx")).and_then(|v| v.as_f64());
+                let ny = pres.and_then(|p| p.get("ny")).and_then(|v| v.as_f64());
+                let max_w = pres
+                    .and_then(|p| p.get("maxWidthPx"))
+                    .and_then(|v| v.as_f64())
+                    .map(|w| w + 48.0);
+                let backdrop_dim = pres
+                    .and_then(|p| p.get("backdropDim"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let effective_pos = if backdrop_dim > 0.01 {
+                    "full_canvas".into()
+                } else {
+                    pos
+                };
+                show_ambient_stage_window(
+                    app,
+                    AmbientStagePlacement {
+                        position: effective_pos,
+                        nx,
+                        ny,
+                        width_px: max_w.or(Some(780.0)),
+                        height_px: Some(240.0),
+                        focus: false,
+                        click_through: false,
+                    },
+                );
             }
         }
         "error" => {
             if use_ambient_canvas {
-                show_ambient_stage_window(app, "bottom", false, false, Some(220.0));
+                show_ambient_stage_window(
+                    app,
+                    AmbientStagePlacement {
+                        position: "top".into(),
+                        nx: None,
+                        ny: None,
+                        width_px: Some(640.0),
+                        height_px: Some(180.0),
+                        focus: false,
+                        click_through: false,
+                    },
+                );
             }
         }
         "tool_call" => {
@@ -1619,20 +1682,9 @@ fn handle_stream_side_effects(
                 .get("toolName")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if use_ambient_canvas
-                && (tool_name == "desktop.click"
-                    || tool_name == "desktop.scroll"
-                    || tool_name == "desktop.type"
-                    || tool_name == "desktop.hotkey")
-            {
-                // Ensure ambient-stage is strictly click-through before injecting OS mouse/key input
-                let app_ct = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if let Some(w) = app_ct.get_webview_window("ambient-stage") {
-                        let _ = w.set_ignore_cursor_events(true);
-                        let _ = w.set_focusable(false);
-                    }
-                });
+            if use_ambient_canvas && tool_name != "hud.present" {
+                // Hide any previous final-output canvas while executing new desktop/browser actions
+                hide_ambient_stage_window(app);
             }
             if tool_name.starts_with("browser.") {
                 ensure_pip_stream_pump(

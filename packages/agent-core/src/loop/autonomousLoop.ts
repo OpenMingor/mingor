@@ -390,39 +390,67 @@ const HUD_TOOLS: LlmToolDefinition[] = [
   {
     name: "hud_present",
     description:
-      "Directly compose and display a message on the full-screen Jarvis ambient stage canvas with full autonomous control over visual style, tone, font scale, screen position, and auto-dismiss timing.",
+      "Project final text output directly onto the user's screen (Skydive-style frameless spatial typography with zero chrome until hovered). You have full autonomous control over style, screen placement/coordinates, typography scale, color, alignment, backdrop dim, and auto-dismiss timing.",
     parameters: {
       type: "object",
       properties: {
         style: {
           type: "string",
-          enum: ["subtitle", "editorial", "spotlight", "toast"],
+          enum: ["pill", "canvas_text", "editorial", "toast", "subtitle", "spotlight"],
           description:
-            "subtitle = cinematic transparent big text; editorial = spacious Markdown canvas; spotlight = vivid callout card; toast = crisp corner notice.",
+            "pill = Skydive crisp black pill + dot for 1-line replies; canvas_text = pure transparent frameless big typography directly over the desktop (zero box); editorial = borderless dark reading block for Markdown lists/code; toast = ultra-light notice.",
         },
         tone: {
           type: "string",
           enum: ["neutral", "aurora", "emerald", "amber", "rose"],
-          description: "Visual mood palette.",
+          description: "Visual accent mood.",
         },
         fontScale: {
           type: "string",
-          enum: ["sm", "md", "lg", "xl"],
-          description: "Typography scale.",
+          enum: ["sm", "md", "lg", "xl", "giant"],
+          description: "Typography scale (giant = dramatic 42px cinematic display text).",
         },
         position: {
           type: "string",
-          enum: ["bottom", "center", "top"],
-          description: "Vertical stage placement.",
+          enum: [
+            "top",
+            "center",
+            "bottom",
+            "top_left",
+            "top_right",
+            "bottom_left",
+            "bottom_right",
+            "full_canvas",
+            "custom",
+          ],
+          description:
+            "Freely place output anywhere on screen to avoid covering the user's active content, or use full_canvas for dramatic full-screen typography, or custom with nx/ny.",
         },
-        title: { type: "string", description: "Optional concise heading." },
+        nx: {
+          type: "number",
+          description: "Optional normalized X center in [0.05, 0.95] when position='custom'.",
+        },
+        ny: {
+          type: "number",
+          description: "Optional normalized Y center in [0.05, 0.95] when position='custom'.",
+        },
+        maxWidthPx: {
+          type: "integer",
+          description: "Optional text column width in px (260-1280).",
+        },
+        align: {
+          type: "string",
+          enum: ["left", "center"],
+          description: "Text alignment.",
+        },
+        title: { type: "string", description: "Optional subtle heading." },
         content: {
           type: "string",
-          description: "Markdown or plain text content to present to the user.",
+          description: "Markdown or plain text content to project onto the screen.",
         },
         durationMs: {
           type: "integer",
-          description: "Auto-dismiss delay in milliseconds (0 = persist until user dismisses or replies).",
+          description: "Auto-dismiss delay in milliseconds (0 = persist until dismissed or replied).",
         },
         autoDismiss: {
           type: "boolean",
@@ -431,6 +459,14 @@ const HUD_TOOLS: LlmToolDefinition[] = [
         accentHex: {
           type: "string",
           description: "Optional custom #RRGGBB accent color.",
+        },
+        textColorHex: {
+          type: "string",
+          description: "Optional custom #RRGGBB text color for canvas_text.",
+        },
+        backdropDim: {
+          type: "number",
+          description: "Optional gentle dim backdrop opacity (0 = pure transparent, up to 0.65 for full-screen manifesto).",
         },
       },
       required: ["content"],
@@ -516,7 +552,7 @@ const NATIVE_AGENT_SYSTEM_PROMPT = [
   "Media & Clipboard: use desktop_media_control for play/pause/next/previous/volume; use desktop_clipboard_read / desktop_clipboard_write when copying/pasting structured text.",
   "Irreversible external actions (sending emails/messages, deleting files): you may invoke the appropriate tool (e.g. Mail/MCP/script); Mingor's security guard will automatically present an unforgeable confirmation bar to the user before execution.",
   "Batching & focus: you may batch 1-4 sequential tool calls per turn. Emit tool calls cleanly WITHOUT outputting internal English chain-of-thought.",
-  "Ambient Jarvis stage presentation: once done, reply concisely in the user's language (Markdown supported: headings, bold, bullet points, code). You may ALSO call hud_present to take full autonomous control over the screen presentation style (subtitle/editorial/spotlight/toast), tone (neutral/aurora/emerald/amber/rose or accentHex), fontScale (sm/md/lg/xl), position, and autoDismiss/durationMs (set autoDismiss=false when asking a follow-up question).",
+  "Ambient spatial output: once done, reply concisely in the user's language (Markdown supported). You may ALSO call hud_present to project text anywhere on screen with zero dialog chrome — choose style ('pill' for Skydive 1-line black capsule, 'canvas_text' for pure transparent frameless big typography directly over the desktop, 'editorial' for clean borderless Markdown summaries), position (top/center/bottom/top_left/top_right/bottom_left/bottom_right/full_canvas or custom nx/ny), fontScale (sm/md/lg/xl/giant), textColorHex/accentHex, backdropDim, and autoDismiss/durationMs.",
 ].join("\n");
 
 const FALLBACK_TEXT_AGENT_SYSTEM_PROMPT = [
@@ -901,61 +937,74 @@ export function inferDefaultStagePresentation(
 
   if (isQuestion) {
     return {
-      style: hasRichStructure || trimmed.length > 100 ? "editorial" : "spotlight",
+      style: hasRichStructure || trimmed.length > 96 ? "editorial" : "canvas_text",
       tone: "aurora",
-      fontScale: trimmed.length <= 90 ? "lg" : "md",
-      position: "bottom",
+      fontScale: trimmed.length <= 72 ? "xl" : "md",
+      position: "center",
+      align: hasRichStructure ? "left" : "center",
       content: trimmed,
       durationMs: 0,
       autoDismiss: false,
+      backdropDim: hasRichStructure ? 0 : 0.14,
     };
   }
 
   if (looksLikeWarning) {
     return {
-      style: "spotlight",
+      style: "pill",
       tone: "amber",
       fontScale: "md",
-      position: "bottom",
+      position: "top",
+      align: "center",
       content: trimmed,
-      durationMs: 9500,
+      durationMs: 8500,
       autoDismiss: true,
+      backdropDim: 0,
     };
   }
 
-  if (!hasRichStructure && trimmed.length <= 72) {
+  // Ultra-concise 1-line reply -> Skydive crisp black pill + living dot
+  if (!hasRichStructure && trimmed.length <= 42) {
     return {
-      style: "subtitle",
+      style: "pill",
       tone: userPrompt.trim().length > 0 ? "emerald" : "neutral",
-      fontScale: "lg",
-      position: "bottom",
-      content: trimmed,
-      durationMs: 5500,
-      autoDismiss: true,
-    };
-  }
-
-  if (hasRichStructure || trimmed.length > 140) {
-    const readingMs = Math.min(26_000, Math.max(9500, trimmed.length * 42));
-    return {
-      style: "editorial",
-      tone: "neutral",
       fontScale: "md",
-      position: "bottom",
+      position: "top",
+      align: "center",
       content: trimmed,
-      durationMs: readingMs,
+      durationMs: 4800,
       autoDismiss: true,
+      backdropDim: 0,
     };
   }
 
+  // Medium concise statement -> pure transparent frameless big typography directly on desktop
+  if (!hasRichStructure && trimmed.length <= 110) {
+    return {
+      style: "canvas_text",
+      tone: "aurora",
+      fontScale: trimmed.length <= 68 ? "xl" : "lg",
+      position: "center",
+      align: "center",
+      content: trimmed,
+      durationMs: 7500,
+      autoDismiss: true,
+      backdropDim: 0,
+    };
+  }
+
+  // Structured Markdown / multi-point summary -> borderless hover-chrome editorial reading block
+  const readingMs = Math.min(26_000, Math.max(10_500, trimmed.length * 42));
   return {
-    style: "spotlight",
-    tone: "aurora",
+    style: "editorial",
+    tone: "neutral",
     fontScale: "md",
     position: "bottom",
+    align: "left",
     content: trimmed,
-    durationMs: 8500,
+    durationMs: readingMs,
     autoDismiss: true,
+    backdropDim: 0,
   };
 }
 
@@ -977,20 +1026,47 @@ function normalizeHudPresentation(
     typeof rawParams["durationMs"] === "number" && Number.isFinite(rawParams["durationMs"])
       ? Math.max(0, Math.min(120_000, Math.round(rawParams["durationMs"])))
       : autoDismiss
-        ? Math.min(20_000, Math.max(5500, rawContent.length * 45))
+        ? Math.min(20_000, Math.max(5200, rawContent.length * 45))
         : 0;
   const accentHex =
     typeof rawParams["accentHex"] === "string" &&
     /^#[0-9a-fA-F]{6}$/.test(rawParams["accentHex"].trim())
       ? rawParams["accentHex"].trim()
       : undefined;
+  const textColorHex =
+    typeof rawParams["textColorHex"] === "string" &&
+    /^#[0-9a-fA-F]{6}$/.test(rawParams["textColorHex"].trim())
+      ? rawParams["textColorHex"].trim()
+      : undefined;
+  const nx =
+    typeof rawParams["nx"] === "number" && Number.isFinite(rawParams["nx"])
+      ? Math.max(0.05, Math.min(0.95, rawParams["nx"]))
+      : undefined;
+  const ny =
+    typeof rawParams["ny"] === "number" && Number.isFinite(rawParams["ny"])
+      ? Math.max(0.05, Math.min(0.95, rawParams["ny"]))
+      : undefined;
+  const maxWidthPx =
+    typeof rawParams["maxWidthPx"] === "number" && Number.isFinite(rawParams["maxWidthPx"])
+      ? Math.max(260, Math.min(1280, Math.round(rawParams["maxWidthPx"])))
+      : undefined;
+  const backdropDim =
+    typeof rawParams["backdropDim"] === "number" && Number.isFinite(rawParams["backdropDim"])
+      ? Math.max(0, Math.min(0.65, rawParams["backdropDim"]))
+      : 0;
 
   const candidate = {
     id: `stage-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     style: rawParams["style"],
     tone: rawParams["tone"],
     fontScale: rawParams["fontScale"],
-    position: rawParams["position"],
+    position:
+      rawParams["position"] ??
+      (nx !== undefined || ny !== undefined ? "custom" : undefined),
+    nx,
+    ny,
+    maxWidthPx,
+    align: rawParams["align"],
     title:
       typeof rawParams["title"] === "string" && rawParams["title"].trim().length > 0
         ? rawParams["title"].trim().slice(0, 120)
@@ -999,21 +1075,26 @@ function normalizeHudPresentation(
     durationMs: autoDismiss ? rawDuration : 0,
     autoDismiss,
     accentHex,
+    textColorHex,
+    backdropDim,
   };
 
   const parsed = AmbientStageDirectiveSchema.safeParse(candidate);
   if (parsed.success) return parsed.data;
   return {
     id: candidate.id,
-    style: "editorial",
+    style: "canvas_text",
     tone: "aurora",
-    fontScale: "md",
-    position: "bottom",
+    fontScale: "lg",
+    position: "center",
+    align: "center",
     title: candidate.title,
     content: rawContent,
     durationMs: autoDismiss ? 8000 : 0,
     autoDismiss,
     accentHex,
+    textColorHex,
+    backdropDim,
   };
 }
 
