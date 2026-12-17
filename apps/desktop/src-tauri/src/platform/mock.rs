@@ -4,7 +4,8 @@ use super::traits::{
     AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
     DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
     InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
-    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, UiTreeSnapshot,
+    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SpeechRecognizerProvider,
+    SpeechTranscriptionResult, UiTreeSnapshot,
 };
 
 /// Headless cross-platform mock used in automated CI tests across macOS/Windows/Linux.
@@ -154,6 +155,23 @@ impl ScreenPerceptionProvider for MockPlatform {
 
     fn capture_active_screen(&self, _max_dimension_px: u32) -> PlatformResult<CapturedScreenFrame> {
         Err(PlatformError::PermissionDenied("mock_headless".into()))
+    }
+}
+
+impl SpeechRecognizerProvider for MockPlatform {
+    fn transcribe_wav_native(
+        &self,
+        wav_bytes: &[u8],
+        language: &str,
+    ) -> PlatformResult<SpeechTranscriptionResult> {
+        if wav_bytes.len() < 44 || &wav_bytes[0..4] != b"RIFF" || &wav_bytes[8..12] != b"WAVE" {
+            return Err(PlatformError::Internal("invalid WAV payload".into()));
+        }
+        Ok(SpeechTranscriptionResult {
+            text: format!("mock transcript ({language})"),
+            latency_ms: 5,
+            engine: "mock_native_stt".into(),
+        })
     }
 }
 

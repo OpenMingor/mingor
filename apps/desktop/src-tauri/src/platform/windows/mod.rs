@@ -1,23 +1,29 @@
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
 #[cfg(target_os = "windows")]
+use std::fs;
+#[cfg(target_os = "windows")]
 use std::mem::size_of;
 #[cfg(target_os = "windows")]
+use std::path::PathBuf;
+#[cfg(target_os = "windows")]
 use std::process::Command;
+#[cfg(target_os = "windows")]
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 #[cfg(target_os = "windows")]
 use std::sync::RwLock;
 #[cfg(target_os = "windows")]
 use std::thread;
 #[cfg(target_os = "windows")]
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
 use super::traits::{
     AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
     DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
     InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
-    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SystemPermissionCheck,
-    UiTreeSnapshot,
+    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SpeechRecognizerProvider,
+    SpeechTranscriptionResult, SystemPermissionCheck, UiTreeSnapshot,
 };
 
 #[cfg(target_os = "windows")]
@@ -387,6 +393,12 @@ impl PermissionManager for WindowsPlatform {
                 can_open_settings: true,
             },
             SystemPermissionCheck {
+                id: "speech_recognition".into(),
+                granted: true,
+                requires_os_grant: false,
+                can_open_settings: true,
+            },
+            SystemPermissionCheck {
                 id: "screen_recording".into(),
                 granted: true,
                 requires_os_grant: false,
@@ -402,9 +414,14 @@ impl PermissionManager for WindowsPlatform {
     }
 
     fn open_permission_settings(&self, permission_id: &str) -> PlatformResult<()> {
-        if permission_id == "microphone" {
+        let target_uri = match permission_id {
+            "microphone" => Some("ms-settings:privacy-microphone"),
+            "speech_recognition" => Some("ms-settings:speech"),
+            _ => None,
+        };
+        if let Some(uri) = target_uri {
             let status = Command::new("cmd")
-                .args(["/C", "start", "", "ms-settings:privacy-microphone"])
+                .args(["/C", "start", "", uri])
                 .status()
                 .map_err(|e| {
                     PlatformError::Internal(format!("failed opening Windows Privacy Settings: {e}"))
@@ -412,9 +429,7 @@ impl PermissionManager for WindowsPlatform {
             if status.success() {
                 return Ok(());
             }
-            return Err(PlatformError::Internal(
-                "failed launching ms-settings:privacy-microphone".into(),
-            ));
+            return Err(PlatformError::Internal(format!("failed launching {uri}")));
         }
         Ok(())
     }
@@ -725,6 +740,113 @@ impl ScreenPerceptionProvider for WindowsPlatform {
         Err(PlatformError::PermissionDenied(
             "windows_screen_capture_not_enabled".into(),
         ))
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct WinTempFileGuard(PathBuf);
+
+#[cfg(target_os = "windows")]
+impl Drop for WinTempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(target_os = "windows")]
+static WIN_STT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(target_os = "windows")]
+impl SpeechRecognizerProvider for WindowsPlatform {
+    fn transcribe_wav_native(
+        &self,
+        wav_bytes: &[u8],
+        language: &str,
+    ) -> PlatformResult<SpeechTranscriptionResult> {
+        if wav_bytes.len() < 44 || &wav_bytes[0..4] != b"RIFF" || &wav_bytes[8..12] != b"WAVE" {
+            return Err(PlatformError::Internal(
+                "invalid WAV audio payload for Windows speech recognition".into(),
+            ));
+        }
+
+        let started = Instant::now();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = WIN_STT_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+        let pid = std::process::id();
+        let wav_path = std::env::temp_dir().join(format!("mingor-stt-{pid}-{stamp}-{seq}.wav"));
+        fs::write(&wav_path, wav_bytes)
+            .map_err(|e| PlatformError::Internal(format!("failed staging WAV for STT: {e}")))?;
+        let _cleanup = WinTempFileGuard(wav_path.clone());
+
+        // Use Windows built-in System.Speech offline engine; pass file path and locale
+        // exclusively via environment variables to avoid shell interpolation.
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Speech
+$wav = $env:MINGOR_WAV_PATH
+$want = $env:MINGOR_STT_LOCALE
+$installed = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
+if (-not $installed -or $installed.Count -eq 0) {
+  throw 'NO_WINDOWS_SPEECH_PACK'
+}
+$picked = $installed | Where-Object { $_.Culture.Name -ieq $want } | Select-Object -First 1
+if (-not $picked -and $want) {
+  $prefix = ($want -split '-')[0]
+  $picked = $installed | Where-Object { $_.Culture.TwoLetterISOLanguageName -ieq $prefix } | Select-Object -First 1
+}
+if (-not $picked) { $picked = $installed[0] }
+$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($picked.Id)
+$engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+$engine.SetInputToWaveFile($wav)
+$parts = New-Object System.Collections.Generic.List[string]
+while ($true) {
+  $res = $engine.Recognize()
+  if ($null -eq $res) { break }
+  if ($res.Text) { $parts.Add($res.Text) }
+}
+$engine.Dispose()
+[Console]::Out.Write(($parts -join ' ').Trim())
+"#;
+
+        let output = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .env("MINGOR_WAV_PATH", &wav_path)
+            .env("MINGOR_STT_LOCALE", language)
+            .output()
+            .map_err(|e| {
+                PlatformError::Internal(format!("Windows System.Speech invocation failed: {e}"))
+            })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("NO_WINDOWS_SPEECH_PACK") {
+                return Err(PlatformError::PermissionDenied(
+                    "Windows 尚未安装离线语音识别包，请前往「设置 → 时间和语言 → 语音」添加中文/英文语音包，或在 Mingor 设置切换至云端 STT。".into(),
+                ));
+            }
+            return Err(PlatformError::Internal(format!(
+                "Windows native speech recognition error: {}",
+                stderr.trim().chars().take(240).collect::<String>()
+            )));
+        }
+
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Ok(SpeechTranscriptionResult {
+            text,
+            latency_ms: started.elapsed().as_millis() as u64,
+            engine: "windows_system_speech".into(),
+        })
     }
 }
 

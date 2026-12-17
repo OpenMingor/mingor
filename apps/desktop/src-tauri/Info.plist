@@ -4,6 +4,8 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Mingor 需要访问麦克风以进行实时语音对话、音频频谱极光球驱动与毫秒级语音打断。</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Mingor 使用 macOS 系统原生语音识别将您的口述指令转换为文字，免配置 API Key 且优先设备端离线识别。</string>
   <key>NSScreenCaptureUsageDescription</key>
   <string>Mingor 仅在您发起屏幕感知指令或本机操控时按需采集画面，并自动避开隐私黑名单应用。</string>
   <key>NSAccessibilityUsageDescription</key>

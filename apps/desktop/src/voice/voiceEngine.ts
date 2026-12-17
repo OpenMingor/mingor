@@ -473,27 +473,21 @@ export class RealtimeMicCapture {
         try {
           const rec = await stopNativeMic();
           if (!rec.wavBase64 || rec.durationMs < 250) {
+            callbacks?.onInfo?.("");
             return;
           }
-          if (voiceConfig?.sttMode === "openai_compatible") {
-            callbacks?.onInterimTranscript?.(
-              `已采集 ${(rec.durationMs / 1000).toFixed(1)}s 语音，正在转写...`,
-            );
-            const result = await transcribeVoice(rec.wavBase64, rec.mimeType);
-            if (result.text) {
-              callbacks?.onFinalTranscript(result.text);
-            } else {
-              callbacks?.onInfo?.("未识别到有效语音内容，请再试一次。");
-            }
+          const isNativeSystem = voiceConfig?.sttMode !== "openai_compatible";
+          callbacks?.onInterimTranscript?.(
+            isNativeSystem
+              ? `系统原生识别中 (${(rec.durationMs / 1000).toFixed(1)}s)...`
+              : `云端转写中 (${(rec.durationMs / 1000).toFixed(1)}s)...`,
+          );
+          const result = await transcribeVoice(rec.wavBase64, rec.mimeType);
+          const clean = result.text?.trim() ?? "";
+          if (clean) {
+            callbacks?.onFinalTranscript(clean);
           } else {
-            const secs = (rec.durationMs / 1000).toFixed(1);
-            if (callbacks?.onNativeCapturedNoStt) {
-              callbacks.onNativeCapturedNoStt(secs);
-            } else {
-              callbacks?.onInfo?.(
-                `✓ 原生麦克风与声波律动采集正常（已录 ${secs}s 16kHz WAV）。\n打开「设置 → 语音与灵体」，将 STT 切为 OpenAI / 硅基流动 SenseVoice / Groq 即可全链路语音对话。`,
-              );
-            }
+            callbacks?.onInfo?.("未识别到有效语音内容，请靠近麦克风再试一次。");
           }
         } catch (err) {
           callbacks?.onError?.(err instanceof Error ? err.message : String(err));

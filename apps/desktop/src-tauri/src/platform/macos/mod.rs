@@ -3,25 +3,29 @@ use base64::Engine as _;
 #[cfg(target_os = "macos")]
 use std::collections::VecDeque;
 #[cfg(target_os = "macos")]
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_void, CStr, CString};
 #[cfg(target_os = "macos")]
 use std::fs;
 #[cfg(target_os = "macos")]
+use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 #[cfg(target_os = "macos")]
 use std::sync::RwLock;
 #[cfg(target_os = "macos")]
 use std::thread;
 #[cfg(target_os = "macos")]
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
 use super::traits::{
     AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
     DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
     InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
-    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SystemPermissionCheck, UiTreeNode,
-    UiTreeSnapshot,
+    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SpeechRecognizerProvider,
+    SpeechTranscriptionResult, SystemPermissionCheck, UiTreeNode, UiTreeSnapshot,
 };
 
 #[cfg(target_os = "macos")]
@@ -889,10 +893,17 @@ impl PermissionManager for MacOsPlatform {
 
     fn detailed_permissions(&self) -> Vec<SystemPermissionCheck> {
         let p = self.check_permissions();
+        let speech_ok = native_speech::speech_auth_status() == 3;
         vec![
             SystemPermissionCheck {
                 id: "microphone".into(),
                 granted: p.microphone,
+                requires_os_grant: true,
+                can_open_settings: true,
+            },
+            SystemPermissionCheck {
+                id: "speech_recognition".into(),
+                granted: speech_ok,
                 requires_os_grant: true,
                 can_open_settings: true,
             },
@@ -915,6 +926,10 @@ impl PermissionManager for MacOsPlatform {
         let uri = match permission_id {
             "microphone" => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            }
+            "speech_recognition" => {
+                let _ = native_speech::request_speech_auth();
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
             }
             "screen_recording" => {
                 if !native_cg::has_screen_recording_permission() {
@@ -1399,6 +1414,149 @@ impl ScreenPerceptionProvider for MacOsPlatform {
 }
 
 #[cfg(target_os = "macos")]
+mod native_speech {
+    use super::{c_char, CStr, CString, Path, PlatformError, PlatformResult};
+
+    extern "C" {
+        fn mingor_macos_speech_auth_status() -> i32;
+        fn mingor_macos_request_speech_auth() -> i32;
+        fn mingor_macos_transcribe_wav(
+            wav_path: *const c_char,
+            locale_id: *const c_char,
+            out_text: *mut *mut c_char,
+            out_error: *mut *mut c_char,
+            out_used_on_device: *mut i32,
+        ) -> i32;
+        fn mingor_macos_free_cstr(ptr: *mut c_char);
+    }
+
+    struct OwnedBridgeStr(*mut c_char);
+
+    impl OwnedBridgeStr {
+        fn into_string(self) -> String {
+            if self.0.is_null() {
+                return String::new();
+            }
+            unsafe { CStr::from_ptr(self.0).to_string_lossy().into_owned() }
+        }
+    }
+
+    impl Drop for OwnedBridgeStr {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { mingor_macos_free_cstr(self.0) };
+            }
+        }
+    }
+
+    pub fn speech_auth_status() -> i32 {
+        unsafe { mingor_macos_speech_auth_status() }
+    }
+
+    pub fn request_speech_auth() -> i32 {
+        unsafe { mingor_macos_request_speech_auth() }
+    }
+
+    pub fn transcribe_file(wav_path: &Path, locale_id: &str) -> PlatformResult<(String, bool)> {
+        let path_str = wav_path
+            .to_str()
+            .ok_or_else(|| PlatformError::Internal("invalid temp WAV path".into()))?;
+        let c_path = CString::new(path_str)
+            .map_err(|_| PlatformError::Internal("WAV path contains interior NUL".into()))?;
+        let c_locale = CString::new(if locale_id.trim().is_empty() {
+            "zh-CN"
+        } else {
+            locale_id.trim()
+        })
+        .map_err(|_| PlatformError::Internal("locale contains interior NUL".into()))?;
+
+        let mut raw_text: *mut c_char = std::ptr::null_mut();
+        let mut raw_err: *mut c_char = std::ptr::null_mut();
+        let mut used_on_device: i32 = 0;
+
+        let code = unsafe {
+            mingor_macos_transcribe_wav(
+                c_path.as_ptr(),
+                c_locale.as_ptr(),
+                &mut raw_text,
+                &mut raw_err,
+                &mut used_on_device,
+            )
+        };
+
+        let owned_text = OwnedBridgeStr(raw_text);
+        let owned_err = OwnedBridgeStr(raw_err);
+
+        match code {
+            0 => Ok((
+                owned_text.into_string().trim().to_string(),
+                used_on_device != 0,
+            )),
+            1 => Err(PlatformError::PermissionDenied(owned_err.into_string())),
+            _ => {
+                let msg = owned_err.into_string();
+                Err(PlatformError::Internal(if msg.is_empty() {
+                    "macOS native speech recognition failed".into()
+                } else {
+                    msg
+                }))
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct TempFileGuard(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+static TEMP_STT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(target_os = "macos")]
+impl SpeechRecognizerProvider for MacOsPlatform {
+    fn transcribe_wav_native(
+        &self,
+        wav_bytes: &[u8],
+        language: &str,
+    ) -> PlatformResult<SpeechTranscriptionResult> {
+        if wav_bytes.len() < 44 || &wav_bytes[0..4] != b"RIFF" || &wav_bytes[8..12] != b"WAVE" {
+            return Err(PlatformError::Internal(
+                "invalid WAV audio payload for native speech recognition".into(),
+            ));
+        }
+
+        let started = Instant::now();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_STT_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+        let pid = std::process::id();
+        let wav_path = std::env::temp_dir().join(format!("mingor-stt-{pid}-{stamp}-{seq}.wav"));
+        fs::write(&wav_path, wav_bytes)
+            .map_err(|e| PlatformError::Internal(format!("failed staging WAV for STT: {e}")))?;
+        let _cleanup = TempFileGuard(wav_path.clone());
+
+        let (text, on_device) = native_speech::transcribe_file(&wav_path, language)?;
+        Ok(SpeechTranscriptionResult {
+            text,
+            latency_ms: started.elapsed().as_millis() as u64,
+            engine: if on_device {
+                "macos_speech_on_device".into()
+            } else {
+                "macos_speech_system".into()
+            },
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
 impl DesktopPlatform for MacOsPlatform {
     fn platform_name(&self) -> &'static str {
         "macos"
@@ -1413,10 +1571,17 @@ mod tests {
     fn macos_can_query_permissions_cursor_and_visible_windows() {
         let platform = MacOsPlatform::new();
         let detailed = platform.detailed_permissions();
-        assert_eq!(detailed.len(), 3);
+        assert_eq!(detailed.len(), 4);
         assert!(detailed
             .iter()
             .all(|p| p.requires_os_grant && p.can_open_settings));
+
+        // Verify macOS Speech bridge safely checks Info.plist without TCC abort in test binary
+        let speech_status = native_speech::speech_auth_status();
+        assert!((-1..=3).contains(&speech_status));
+        assert!(platform
+            .transcribe_wav_native(b"not-a-wav", "zh-CN")
+            .is_err());
 
         // Verify CFDictionaryCreate + AXIsProcessTrustedWithOptions FFI path never crashes
         let ax_direct = native_cg::has_accessibility_permission();

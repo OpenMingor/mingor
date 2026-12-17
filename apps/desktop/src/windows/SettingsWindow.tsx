@@ -368,6 +368,12 @@ export function SettingsWindow(): React.ReactElement {
     if (id === "microphone") {
       return { title: msg.overview.micPerm, purpose: msg.security.micPurpose };
     }
+    if (id === "speech_recognition") {
+      return {
+        title: msg.overview.speechPerm,
+        purpose: msg.security.speechPurpose,
+      };
+    }
     if (id === "screen_recording") {
       return {
         title: msg.overview.screenPerm,

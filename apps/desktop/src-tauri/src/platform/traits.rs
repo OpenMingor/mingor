@@ -102,6 +102,14 @@ pub struct CapturedScreenFrame {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SpeechTranscriptionResult {
+    pub text: String,
+    pub latency_ms: u64,
+    pub engine: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PermissionStatus {
     pub microphone: bool,
     pub screen_recording: bool,
@@ -235,6 +243,17 @@ pub trait ScreenPerceptionProvider: Send + Sync {
     fn capture_active_screen(&self, max_dimension_px: u32) -> PlatformResult<CapturedScreenFrame>;
 }
 
+pub trait SpeechRecognizerProvider: Send + Sync {
+    /// Transcribes a 16kHz mono PCM16 WAV buffer using the OS-native zero-config
+    /// speech recognizer (macOS Speech.framework / Windows System.Speech), with zero
+    /// Python runtime dependencies and no external API keys required.
+    fn transcribe_wav_native(
+        &self,
+        wav_bytes: &[u8],
+        language: &str,
+    ) -> PlatformResult<SpeechTranscriptionResult>;
+}
+
 pub trait DesktopPlatform:
     FocusTracker
     + PrivacyMonitor
@@ -243,6 +262,7 @@ pub trait DesktopPlatform:
     + InputController
     + ApplicationLauncher
     + ScreenPerceptionProvider
+    + SpeechRecognizerProvider
     + Send
     + Sync
 {

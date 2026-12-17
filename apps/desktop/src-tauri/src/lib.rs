@@ -545,6 +545,8 @@ fn list_configured_providers() -> Vec<String> {
 pub struct VoiceTranscribeResponse {
     pub text: String,
     pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -601,6 +603,27 @@ async fn transcribe_voice(
     mime_type: String,
 ) -> Result<VoiceTranscribeResponse, String> {
     let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
+
+    // Zero-config OS-native speech recognition (macOS Speech.framework / Windows System.Speech)
+    if cfg.voice_engine.stt_mode == "system_browser" {
+        use base64::Engine as _;
+        let wav_bytes = base64::engine::general_purpose::STANDARD
+            .decode(audio_base64.trim())
+            .map_err(|e| format!("Invalid WAV base64 payload: {e}"))?;
+        let platform = state.platform.clone();
+        let lang = cfg.voice_engine.stt_language.clone();
+        let res =
+            tokio::task::spawn_blocking(move || platform.transcribe_wav_native(&wav_bytes, &lang))
+                .await
+                .map_err(|e| format!("Native speech worker panicked: {e}"))?
+                .map_err(|e| e.to_string())?;
+        return Ok(VoiceTranscribeResponse {
+            text: res.text,
+            latency_ms: res.latency_ms,
+            engine: Some(res.engine),
+        });
+    }
+
     let api_key = load_voice_key_or_default(
         "voice_stt",
         &cfg.model_routing.default_profile.provider_id,
@@ -630,9 +653,14 @@ async fn transcribe_voice(
         return Err(format!("STT failed: {body}"));
     }
 
-    res.json::<VoiceTranscribeResponse>()
+    let mut out = res
+        .json::<VoiceTranscribeResponse>()
         .await
-        .map_err(|e| format!("Invalid STT payload: {e}"))
+        .map_err(|e| format!("Invalid STT payload: {e}"))?;
+    if out.engine.is_none() {
+        out.engine = Some("openai_compatible".into());
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -1296,10 +1324,12 @@ async fn run_autonomous_agent(
 
 #[tauri::command]
 async fn steer_autonomous_agent(
+    app: AppHandle,
     state: State<'_, AppRuntimeState>,
     disposition: String,
     turn: UserTurnPayload,
-) -> Result<bool, String> {
+) -> Result<serde_json::Value, String> {
+    let _ = app.emit("mingor://turn-channel", &turn.input_channel);
     let endpoint = state.sidecar.get_or_spawn().await?;
     let res = state
         .http
@@ -1315,7 +1345,14 @@ async fn steer_autonomous_agent(
         .send()
         .await
         .map_err(|e| format!("Failed sending steering signal: {e}"))?;
-    Ok(res.status().is_success())
+
+    if !res.status().is_success() {
+        let body = res.text().await.unwrap_or_default();
+        return Err(format!("Steering rejected: {body}"));
+    }
+    res.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid steering response: {e}"))
 }
 
 #[tauri::command]

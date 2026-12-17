@@ -32,6 +32,7 @@ mod tests {
     use super::mock::MockPlatform;
     use super::traits::{
         DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo, PrivacyMonitor,
+        SpeechRecognizerProvider,
     };
 
     #[test]
@@ -100,5 +101,23 @@ mod tests {
             .unwrap();
         assert!((x - (-960.0)).abs() < 0.001);
         assert!((y - 270.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn speech_recognizer_provider_validates_wav_header() {
+        let mock = MockPlatform::new(ForegroundAppInfo {
+            app_id: "com.apple.Notes".into(),
+            app_name: "Notes".into(),
+            window_title: "Inbox".into(),
+            is_mingor_self: false,
+            pid: 4001,
+        });
+
+        assert!(mock.transcribe_wav_native(b"bad-header", "zh-CN").is_err());
+
+        let wav = crate::audio::encode_wav_16khz_mono_i16(&[0.0, 0.25, -0.25, 0.0]);
+        let res = mock.transcribe_wav_native(&wav, "zh-CN").unwrap();
+        assert_eq!(res.engine, "mock_native_stt");
+        assert!(res.text.contains("zh-CN"));
     }
 }
