@@ -11,6 +11,7 @@ import {
   type PipFrameEvent,
   type PipUserInput,
   type PrunedDomSnapshot,
+  type SteerAgentResponse,
   type UserTurnInput,
 } from "@mingor/shared";
 
@@ -32,6 +33,7 @@ export interface ModelListResponse {
 export interface VoiceTranscribeResponse {
   text: string;
   latencyMs: number;
+  engine?: string;
 }
 
 export interface VoiceSynthesizeResponse {
@@ -58,7 +60,12 @@ export interface NativeRecordingResult {
 }
 
 export interface SystemPermissionCheck {
-  id: "microphone" | "screen_recording" | "accessibility" | string;
+  id:
+    | "microphone"
+    | "speech_recognition"
+    | "screen_recording"
+    | "accessibility"
+    | string;
   granted: boolean;
   requiresOsGrant: boolean;
   canOpenSettings: boolean;
@@ -404,9 +411,19 @@ export async function runAutonomousAgent(turn: UserTurnInput): Promise<void> {
 export async function steerAutonomousAgent(
   disposition: "steer" | "abort",
   turn: UserTurnInput,
-): Promise<boolean> {
-  if (!isTauriRuntime()) return true;
-  return invoke<boolean>("steer_autonomous_agent", { disposition, turn });
+): Promise<SteerAgentResponse> {
+  if (!isTauriRuntime()) {
+    return {
+      accepted: false,
+      appliedMode: "no_active_run",
+      activeLoops: 0,
+      queueSize: 0,
+    };
+  }
+  return invoke<SteerAgentResponse>("steer_autonomous_agent", {
+    disposition,
+    turn,
+  });
 }
 
 export async function submitUserTurn(

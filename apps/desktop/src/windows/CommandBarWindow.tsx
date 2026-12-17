@@ -1,17 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  classifySteeringIntent,
   createDefaultConfig,
   type ExecutionMode,
   type ImageAttachment,
   type MingorConfig,
+  type OrbState,
 } from "@mingor/shared";
 import { BrandWispMark, CloseIcon, SearchIcon } from "../components/Icons";
 import { getMessages } from "../i18n";
 import {
   hideDesktopWindow,
   listenConfigUpdated,
+  listenOrbState,
   loadAppConfig,
   runAutonomousAgent,
+  steerAutonomousAgent,
   submitUserTurn,
   subscribeAsync,
 } from "../bridge";
@@ -50,15 +54,23 @@ export function CommandBarWindow(): React.ReactElement {
     "default",
   );
   const [autonomousMode, setAutonomousMode] = useState(false);
+  const [agentOrbState, setAgentOrbState] = useState<OrbState>("idle");
   const [sending, setSending] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const msg = useMemo(() => getMessages(config.language), [config.language]);
+  const isAgentBusy =
+    agentOrbState === "thinking" ||
+    agentOrbState === "acting" ||
+    agentOrbState === "waiting_approval";
 
   useEffect(() => {
     inputRef.current?.focus();
     void loadAppConfig().then(setConfig).catch(() => {});
     const unlistenCfg = subscribeAsync(() => listenConfigUpdated(setConfig));
+    const unlistenState = subscribeAsync(() =>
+      listenOrbState((st) => setAgentOrbState(st)),
+    );
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         void hideDesktopWindow("command-bar");
@@ -68,6 +80,7 @@ export function CommandBarWindow(): React.ReactElement {
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       unlistenCfg();
+      unlistenState();
     };
   }, []);
 
@@ -125,7 +138,17 @@ export function CommandBarWindow(): React.ReactElement {
         overrideExecutionMode: effectiveOverride,
         timestamp: Date.now(),
       };
-      if (autonomousMode) {
+      if (isAgentBusy && attachments.length === 0 && cleanText) {
+        const disposition = classifySteeringIntent(cleanText);
+        const res = await steerAutonomousAgent(disposition, payload);
+        if (res.appliedMode === "no_active_run" && disposition !== "abort") {
+          if (autonomousMode) {
+            await runAutonomousAgent(payload);
+          } else {
+            await submitUserTurn(payload, []);
+          }
+        }
+      } else if (autonomousMode) {
         await runAutonomousAgent(payload);
       } else {
         await submitUserTurn(payload, []);
@@ -163,7 +186,11 @@ export function CommandBarWindow(): React.ReactElement {
               void handleSend();
             }
           }}
-          placeholder={msg.commandBar.placeholder}
+          placeholder={
+            isAgentBusy && attachments.length === 0
+              ? msg.commandBar.steerPlaceholder
+              : msg.commandBar.placeholder
+          }
         />
         <div className="cmd-hotkey-group">
           <span className="kbd-chip">⌘⇧Space</span>
@@ -237,7 +264,11 @@ export function CommandBarWindow(): React.ReactElement {
           disabled={sending}
           onClick={() => void handleSend()}
         >
-          {sending ? msg.commandBar.sending : msg.commandBar.send}
+          {sending
+            ? msg.commandBar.sending
+            : isAgentBusy && attachments.length === 0
+              ? msg.commandBar.steerSend
+              : msg.commandBar.send}
         </button>
       </div>
     </div>

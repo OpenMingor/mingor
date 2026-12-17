@@ -262,6 +262,12 @@ export const ChatStreamEventSchema = z.discriminatedUnion("type", [
     summary: z.string(),
   }),
   z.object({
+    type: z.literal("steered"),
+    turnId: z.string().min(1),
+    disposition: z.enum(["steer", "abort", "queue_after"]),
+    instruction: z.string(),
+  }),
+  z.object({
     type: z.literal("done"),
     turnId: z.string().min(1),
   }),

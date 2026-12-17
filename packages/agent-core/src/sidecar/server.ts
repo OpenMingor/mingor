@@ -209,6 +209,7 @@ export async function startAuthenticatedSidecar(options: {
     steeringQueue,
   );
   const activeControllers = new Map<string, AbortController>();
+  let activeAutonomousLoops = 0;
 
   const server = http.createServer(async (req, res) => {
     // Reject cross-origin browser requests to prevent local web-to-sidecar hijacking
@@ -636,12 +637,92 @@ export async function startAuthenticatedSidecar(options: {
     if (req.method === "POST" && url === "/v1/agent/steer") {
       try {
         const parsed = SteerBodySchema.parse(await readJsonBody(req));
-        steeringQueue.enqueue({
-          disposition: parsed.disposition,
-          input: parsed.turn,
-        });
+
+        if (parsed.disposition === "abort") {
+          if (activeAutonomousLoops > 0) {
+            steeringQueue.enqueue({
+              disposition: "abort",
+              input: parsed.turn,
+            });
+            approvalGate.rejectAll("user_steer_abort");
+            for (const ctrl of activeControllers.values()) {
+              ctrl.abort("user_steer_abort");
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                accepted: true,
+                appliedMode: "aborted_active",
+                activeLoops: activeAutonomousLoops,
+                queueSize: steeringQueue.size(),
+              }),
+            );
+            return;
+          }
+
+          if (activeControllers.size > 0) {
+            for (const ctrl of activeControllers.values()) {
+              ctrl.abort("user_steer_abort");
+            }
+            approvalGate.rejectAll("user_steer_abort");
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                accepted: true,
+                appliedMode: "aborted_active",
+                activeLoops: 0,
+                queueSize: 0,
+              }),
+            );
+            return;
+          }
+
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              accepted: false,
+              appliedMode: "no_active_run",
+              activeLoops: 0,
+              queueSize: steeringQueue.size(),
+            }),
+          );
+          return;
+        }
+
+        // Course-correction steering: inject directly into live autonomous loop
+        if (activeAutonomousLoops > 0) {
+          steeringQueue.enqueue({
+            disposition: parsed.disposition,
+            input: parsed.turn,
+          });
+          // Release any pending approval prompt so the loop immediately re-plans
+          approvalGate.rejectAll("user_steered_new_direction");
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              accepted: true,
+              appliedMode: "steered_loop",
+              activeLoops: activeAutonomousLoops,
+              queueSize: steeringQueue.size(),
+            }),
+          );
+          return;
+        }
+
+        // If only a single-turn chat stream is active, preempt it cleanly and tell
+        // the caller to start a fresh contextual turn with the new direction.
+        for (const ctrl of activeControllers.values()) {
+          ctrl.abort("user_steer_redirect");
+        }
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ queued: true, size: steeringQueue.size() }));
+        res.end(
+          JSON.stringify({
+            accepted: false,
+            appliedMode: "no_active_run",
+            activeLoops: 0,
+            queueSize: steeringQueue.size(),
+          }),
+        );
       } catch (err) {
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: String(err) }));
@@ -691,6 +772,7 @@ export async function startAuthenticatedSidecar(options: {
 
       const controller = new AbortController();
       activeControllers.set(turn.turnId, controller);
+      activeAutonomousLoops += 1;
 
       try {
         await autonomousLoop.run({
@@ -706,12 +788,26 @@ export async function startAuthenticatedSidecar(options: {
         });
         writeSseEvent(res, { type: "done", turnId: turn.turnId });
       } catch (err) {
-        writeSseEvent(res, {
-          type: "error",
-          turnId: turn.turnId,
-          message: err instanceof Error ? err.message : String(err),
-        });
+        if (controller.signal.aborted) {
+          const reason = String(controller.signal.reason ?? "");
+          if (reason === "user_steer_abort") {
+            steeringQueue.drain();
+            writeSseEvent(res, {
+              type: "delta",
+              turnId: turn.turnId,
+              text: "已按你的指令中止当前任务。",
+            });
+          }
+          writeSseEvent(res, { type: "done", turnId: turn.turnId });
+        } else {
+          writeSseEvent(res, {
+            type: "error",
+            turnId: turn.turnId,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
       } finally {
+        activeAutonomousLoops = Math.max(0, activeAutonomousLoops - 1);
         activeControllers.delete(turn.turnId);
         res.end();
       }
@@ -818,6 +914,7 @@ export async function startAuthenticatedSidecar(options: {
       // Automatically escalate web / file / command intents to AutonomousAgentLoop
       // so users can drive browsers & tools seamlessly from normal text or voice input.
       if (shouldAutoEscalateToAgentLoop(turn, routeDecision)) {
+        activeAutonomousLoops += 1;
         try {
           await autonomousLoop.run({
             turn,
@@ -832,12 +929,26 @@ export async function startAuthenticatedSidecar(options: {
           });
           writeSseEvent(res, { type: "done", turnId: turn.turnId });
         } catch (err) {
-          writeSseEvent(res, {
-            type: "error",
-            turnId: turn.turnId,
-            message: err instanceof Error ? err.message : String(err),
-          });
+          if (controller.signal.aborted) {
+            const reason = String(controller.signal.reason ?? "");
+            if (reason === "user_steer_abort") {
+              steeringQueue.drain();
+              writeSseEvent(res, {
+                type: "delta",
+                turnId: turn.turnId,
+                text: "已按你的指令中止当前任务。",
+              });
+            }
+            writeSseEvent(res, { type: "done", turnId: turn.turnId });
+          } else {
+            writeSseEvent(res, {
+              type: "error",
+              turnId: turn.turnId,
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
         } finally {
+          activeAutonomousLoops = Math.max(0, activeAutonomousLoops - 1);
           activeControllers.delete(turn.turnId);
           res.end();
         }
@@ -917,11 +1028,23 @@ export async function startAuthenticatedSidecar(options: {
         await runStreamAttempt(turn.attachments, desktopContext);
         writeSseEvent(res, { type: "done", turnId: turn.turnId });
       } catch (err) {
-        writeSseEvent(res, {
-          type: "error",
-          turnId: turn.turnId,
-          message: err instanceof Error ? err.message : String(err),
-        });
+        if (controller.signal.aborted) {
+          const reason = String(controller.signal.reason ?? "");
+          if (reason === "user_steer_abort") {
+            writeSseEvent(res, {
+              type: "delta",
+              turnId: turn.turnId,
+              text: "已按你的指令停止回复。",
+            });
+          }
+          writeSseEvent(res, { type: "done", turnId: turn.turnId });
+        } else {
+          writeSseEvent(res, {
+            type: "error",
+            turnId: turn.turnId,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
       } finally {
         activeControllers.delete(turn.turnId);
         res.end();

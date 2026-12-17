@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createDefaultOrbRegistry } from "@mingor/orb-engine";
 import {
+  classifySteeringIntent,
   createDefaultConfig,
   type ChatStreamEvent,
   type MingorConfig,
@@ -36,6 +37,7 @@ import {
   openDesktopWindow,
   resolveToolApproval,
   saveAppConfig,
+  steerAutonomousAgent,
   submitUserTurn,
   subscribeAsync,
   syncOrbWindowLayout,
@@ -191,6 +193,8 @@ export function OrbWindow(): React.ReactElement {
   const rawAnswerStreamRef = useRef<string>("");
   const spokenAnswerLenRef = useRef<number>(0);
   const lastToolOutcomeRef = useRef<string>("");
+  const isTaskBusyRef = useRef<boolean>(false);
+  const steeringSessionRef = useRef<boolean>(false);
 
   const hasExpandedOverlay =
     Boolean(pendingApproval) ||
@@ -272,10 +276,15 @@ export function OrbWindow(): React.ReactElement {
       tts.stop();
     }
 
+    const busyNow = isTaskBusyRef.current;
+    steeringSessionRef.current = busyNow;
+
     setOrbState("listening");
     setShowHud(false);
     setTraceExpanded(false);
-    setProcessLine(`🎤 ${t.listeningHint}`);
+    setProcessLine(
+      `🎤 ${busyNow ? t.steeringListeningHint : t.listeningHint}`,
+    );
 
     await mic.start(
       cfg.voiceEngine,
@@ -285,43 +294,109 @@ export function OrbWindow(): React.ReactElement {
           setProcessLine(`🎤 ${interim}`);
         },
         onFinalTranscript: (finalText) => {
+          const curT = msgRef.current.orb;
+          const wasSteering =
+            steeringSessionRef.current || isTaskBusyRef.current;
+          steeringSessionRef.current = false;
+          lastTurnChannelRef.current = "voice";
+
+          const voiceTurn = {
+            turnId: `voice-${Date.now()}`,
+            inputChannel: "voice" as const,
+            text: finalText,
+            attachments: [],
+            timestamp: Date.now(),
+          };
+
+          if (wasSteering) {
+            const disposition = classifySteeringIntent(finalText);
+            setShowHud(false);
+            setTraceExpanded(false);
+            setProcessLine(
+              disposition === "abort"
+                ? curT.abortedLabel
+                : curT.steeredLabel(finalText.slice(0, 48)),
+            );
+            setTraceLines((prev) => [
+              ...prev.slice(-14),
+              disposition === "abort"
+                ? `⏹ ${finalText}`
+                : `↪ 🎤 ${finalText}`,
+            ]);
+
+            void (async () => {
+              try {
+                const res = await steerAutonomousAgent(disposition, voiceTurn);
+                if (res.appliedMode === "aborted_active") {
+                  setPendingApproval(null);
+                  isTaskBusyRef.current = false;
+                  setOrbState("idle");
+                  setProcessLine("");
+                  setHudMeta("STEER · ABORT");
+                  setHudText(curT.abortedLabel);
+                  setShowHud(true);
+                  return;
+                }
+                if (res.appliedMode === "steered_loop") {
+                  setPendingApproval(null);
+                  setOrbState("acting");
+                  return;
+                }
+                // No active loop left (e.g. single-turn chat or loop just finished)
+                if (disposition === "abort") {
+                  isTaskBusyRef.current = false;
+                  setOrbState("idle");
+                  setProcessLine("");
+                  return;
+                }
+                // Seamlessly continue as a fresh contextual turn so speech is never lost
+                isTaskBusyRef.current = true;
+                setOrbState("thinking");
+                setProcessLine(curT.thinkingLabel);
+                await submitUserTurn(voiceTurn, []);
+              } catch (err) {
+                setOrbState("idle");
+                setProcessLine("");
+                setHudMeta(curT.voiceTipTitle);
+                setHudText(err instanceof Error ? err.message : String(err));
+                setShowHud(true);
+              }
+            })();
+            return;
+          }
+
+          isTaskBusyRef.current = true;
           setOrbState("thinking");
           setShowHud(false);
           setTraceExpanded(false);
           setTraceLines([`🎤 ${finalText}`]);
-          setProcessLine(msgRef.current.orb.thinkingLabel);
-          lastTurnChannelRef.current = "voice";
-          void submitUserTurn(
-            {
-              turnId: `voice-${Date.now()}`,
-              inputChannel: "voice",
-              text: finalText,
-              attachments: [],
-              timestamp: Date.now(),
-            },
-            [],
-          );
+          setProcessLine(curT.thinkingLabel);
+          void submitUserTurn(voiceTurn, []);
         },
         onBargeIn: () => {
           tts.stop();
         },
         onNativeCapturedNoStt: (secs) => {
           const curT = msgRef.current.orb;
-          setOrbState("idle");
+          steeringSessionRef.current = false;
+          setOrbState(isTaskBusyRef.current ? "acting" : "idle");
           setProcessLine("");
           setHudMeta(curT.nativeAudioReadyTitle);
           setHudText(curT.nativeAudioReadyBody(secs));
           setShowHud(true);
         },
         onInfo: (message) => {
-          setOrbState("idle");
+          steeringSessionRef.current = false;
+          setOrbState(isTaskBusyRef.current ? "acting" : "idle");
           setProcessLine("");
-          setHudMeta(msgRef.current.orb.nativeAudioReadyTitle);
+          if (!message.trim()) return;
+          setHudMeta(msgRef.current.orb.voiceTipTitle);
           setHudText(message);
           setShowHud(true);
         },
         onError: (message) => {
-          setOrbState("idle");
+          steeringSessionRef.current = false;
+          setOrbState(isTaskBusyRef.current ? "acting" : "idle");
           setProcessLine("");
           setHudMeta(msgRef.current.orb.voiceTipTitle);
           setHudText(message);
@@ -336,8 +411,10 @@ export function OrbWindow(): React.ReactElement {
     if (mic?.isActive()) {
       mic.stop();
       if (orbStateRef.current === "listening") {
-        setOrbState("idle");
-        setProcessLine("");
+        setOrbState(isTaskBusyRef.current ? "acting" : "idle");
+        if (!isTaskBusyRef.current) {
+          setProcessLine("");
+        }
       }
     }
   }, []);
@@ -398,12 +475,20 @@ export function OrbWindow(): React.ReactElement {
       subscribeAsync(() =>
         listenOrbState((st) => {
           if (st !== "idle") wakeCompanion();
-          setOrbState(st);
+          if (st === "thinking" || st === "acting" || st === "waiting_approval") {
+            isTaskBusyRef.current = true;
+          } else if (st === "idle" || st === "privacy_locked") {
+            isTaskBusyRef.current = false;
+          }
+          // Preserve active microphone listening overlay when user is mid-steer
+          if (!micRef.current?.isActive()) {
+            setOrbState(st);
+          }
           if (st === "thinking") {
             setProcessLine((prev) => prev || msgRef.current.orb.thinkingLabel);
           } else if (st === "acting") {
             setProcessLine((prev) => prev || msgRef.current.orb.actingLabel);
-          } else if (st === "idle") {
+          } else if (st === "idle" && !micRef.current?.isActive()) {
             setProcessLine("");
           }
         }),
@@ -495,6 +580,22 @@ export function OrbWindow(): React.ReactElement {
             setTraceLines((prev) => [...prev.slice(-14), entry]);
             if (evt.toolName.startsWith("browser.")) {
               void openDesktopWindow("pip-stage");
+            }
+          } else if (evt.type === "steered") {
+            setPendingApproval(null);
+            const curT = msgRef.current.orb;
+            if (evt.disposition === "abort") {
+              setProcessLine(curT.abortedLabel);
+              setTraceLines((prev) => [
+                ...prev.slice(-14),
+                `⏹ ${evt.instruction}`,
+              ]);
+            } else {
+              setProcessLine(curT.steeredLabel(evt.instruction.slice(0, 48)));
+              setTraceLines((prev) => [
+                ...prev.slice(-14),
+                `↪ ${evt.instruction}`,
+              ]);
             }
           } else if (evt.type === "tool_result") {
             setPendingApproval(null);

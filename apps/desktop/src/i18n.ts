@@ -31,6 +31,7 @@ export interface UiMessages {
     language: string;
     langAuto: string;
     micPerm: string;
+    speechPerm: string;
     screenPerm: string;
     accessPerm: string;
     ready: string;
@@ -139,6 +140,7 @@ export interface UiMessages {
     openSettings: string;
     recheck: string;
     micPurpose: string;
+    speechPurpose: string;
     screenPurpose: string;
     accessPurpose: string;
     grantTip: string;
@@ -192,6 +194,9 @@ export interface UiMessages {
     ctxPrivacyOff: string;
     ctxSettings: string;
     listeningHint: string;
+    steeringListeningHint: string;
+    steeredLabel: (text: string) => string;
+    abortedLabel: string;
     privacyLockedTitle: string;
     privacyLockedBody: string;
     silentEnabledBody: string;
@@ -211,10 +216,12 @@ export interface UiMessages {
   };
   commandBar: {
     placeholder: string;
+    steerPlaceholder: string;
     defaultMode: string;
     multiStep: string;
     singleStep: string;
     send: string;
+    steerSend: string;
     sending: string;
     close: string;
   };
@@ -255,6 +262,7 @@ const ZH_CN: UiMessages = {
     language: "界面语言",
     langAuto: "跟随系统",
     micPerm: "麦克风权限",
+    speechPerm: "语音识别权限",
     screenPerm: "屏幕录制权限",
     accessPerm: "辅助功能权限",
     ready: "已就绪",
@@ -370,6 +378,7 @@ const ZH_CN: UiMessages = {
     openSettings: "去设置 ↗",
     recheck: "重新检测",
     micPurpose: "实时语音输入",
+    speechPurpose: "系统免配置离线转写",
     screenPurpose: "窗口标题与看屏",
     accessPurpose: "本机软件操控",
     grantTip: "勾完屏幕录制需重启应用生效；开发态请勾选启动它的终端/IDE。",
@@ -423,6 +432,9 @@ const ZH_CN: UiMessages = {
     ctxPrivacyOff: "解除隐私休眠",
     ctxSettings: "打开设置中心...",
     listeningHint: "正在聆听你的声音...",
+    steeringListeningHint: "正在听取插话指令（可说新方向或「停下」）...",
+    steeredLabel: (txt) => `↪ 已插话转向：${txt}`,
+    abortedLabel: "⏹ 已按指令中止",
     privacyLockedTitle: "隐私暂停中",
     privacyLockedBody: "右键灵体可随时解除隐私锁定。",
     silentEnabledBody: "已切换为「纯浮窗静音模式」。",
@@ -443,10 +455,12 @@ const ZH_CN: UiMessages = {
   },
   commandBar: {
     placeholder: "输入指令或直接粘贴截图...（回车发送，Shift+回车换行）",
+    steerPlaceholder: "任务执行中 — 输入可实时插话转向，或输入「停下」立即中止...",
     defaultMode: "默认",
     multiStep: "✓ 强制多步",
     singleStep: "⚡ 智能执行",
     send: "发送 ↵",
+    steerSend: "↪ 插话转向 ↵",
     sending: "发送中...",
     close: "关闭 (ESC)",
   },
@@ -487,6 +501,7 @@ const EN_US: UiMessages = {
     language: "Language",
     langAuto: "Auto",
     micPerm: "Microphone",
+    speechPerm: "Speech Recognition",
     screenPerm: "Screen Recording",
     accessPerm: "Accessibility",
     ready: "Ready",
@@ -602,6 +617,7 @@ const EN_US: UiMessages = {
     openSettings: "Open Settings ↗",
     recheck: "Recheck",
     micPurpose: "Live voice input",
+    speechPurpose: "Zero-config OS offline transcription",
     screenPurpose: "Window titles & screen view",
     accessPurpose: "Native app control",
     grantTip: "Screen Recording takes effect after relaunch; in dev mode also grant your terminal/IDE.",
@@ -655,6 +671,9 @@ const EN_US: UiMessages = {
     ctxPrivacyOff: "Unlock Privacy",
     ctxSettings: "Open Settings...",
     listeningHint: "Listening...",
+    steeringListeningHint: "Listening for steering (say new goal or 'stop')...",
+    steeredLabel: (txt) => `↪ Steered: ${txt}`,
+    abortedLabel: "⏹ Stopped by instruction",
     privacyLockedTitle: "Privacy Locked",
     privacyLockedBody: "Right-click companion to unlock.",
     silentEnabledBody: "Switched to Silent HUD mode.",
@@ -675,10 +694,12 @@ const EN_US: UiMessages = {
   },
   commandBar: {
     placeholder: "Ask Mingor or paste a screenshot... (Enter to send)",
+    steerPlaceholder: "Task running — type to steer live or say 'stop' to abort...",
     defaultMode: "Default",
     multiStep: "✓ Force Multi-Step",
     singleStep: "⚡ Smart Auto",
     send: "Send ↵",
+    steerSend: "↪ Steer ↵",
     sending: "Sending...",
     close: "Close (ESC)",
   },
@@ -719,6 +740,7 @@ const JA_JP: UiMessages = {
     language: "表示言語",
     langAuto: "自動",
     micPerm: "マイク権限",
+    speechPerm: "音声認識権限",
     screenPerm: "画面収録",
     accessPerm: "アクセシビリティ",
     ready: "準備完了",
@@ -834,6 +856,7 @@ const JA_JP: UiMessages = {
     openSettings: "設定を開く ↗",
     recheck: "再確認",
     micPurpose: "リアルタイム音声入力",
+    speechPurpose: "OS 標準オフライン文字起こし",
     screenPurpose: "ウィンドウ取得と画面確認",
     accessPurpose: "ネイティブアプリ操作",
     grantTip: "画面収録は再起動後に反映されます。開発時は起動元のターミナル/IDEも許可してください。",
@@ -887,6 +910,9 @@ const JA_JP: UiMessages = {
     ctxPrivacyOff: "プライバシー解除",
     ctxSettings: "設定を開く...",
     listeningHint: "聞き取り中...",
+    steeringListeningHint: "割り込み指示を聴取中（変更内容や「止めて」）...",
+    steeredLabel: (txt) => `↪ 軌道修正：${txt}`,
+    abortedLabel: "⏹ 指示により中断",
     privacyLockedTitle: "プライバシー保護中",
     privacyLockedBody: "右クリックでいつでも解除できます。",
     silentEnabledBody: "静音 HUD モードに切り替えました。",
@@ -907,10 +933,12 @@ const JA_JP: UiMessages = {
   },
   commandBar: {
     placeholder: "指示を入力または画像を貼り付け... (Enter で送信)",
+    steerPlaceholder: "実行中 — 入力して即座に軌道修正、または「止めて」で中断...",
     defaultMode: "標準",
     multiStep: "✓ マルチ手順",
     singleStep: "⚡ スマート実行",
     send: "送信 ↵",
+    steerSend: "↪ 軌道修正 ↵",
     sending: "送信中...",
     close: "閉じる (ESC)",
   },

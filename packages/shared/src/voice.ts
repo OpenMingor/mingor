@@ -113,3 +113,36 @@ export class SentenceChunker {
     this.emittedFirst = false;
   }
 }
+
+export const SteerDispositionSchema = z.enum(["steer", "abort", "queue_after"]);
+export type SteerDisposition = z.infer<typeof SteerDispositionSchema>;
+
+export const SteerAgentResponseSchema = z.object({
+  accepted: z.boolean(),
+  appliedMode: z.enum(["steered_loop", "aborted_active", "no_active_run"]),
+  activeLoops: z.number().int().nonnegative(),
+  queueSize: z.number().int().nonnegative(),
+});
+export type SteerAgentResponse = z.infer<typeof SteerAgentResponseSchema>;
+
+const ABORT_EXACT_RE =
+  /^(?:停|停下|停一下|停止|暂停|算了|取消|别做了|不用了|别管了|打住|中止|终止|别弄了|先别|stop|cancel|abort|halt|never\s*mind|forget\s+it)[。！？!.,，\s]*$/i;
+
+const REDIRECT_HINT_RE =
+  /(?:改成|换成|改一下|换一下|改为|换为|不如|而是|但是|不过|顺便|改为|instead|actually|change\s+to|switch\s+to)/i;
+
+/**
+ * Classifies an in-flight voice/text interruption into either a clean abort
+ * ("stop", "算了", "别做了") or a live course correction ("改成明天下午").
+ */
+export function classifySteeringIntent(rawText: string): "abort" | "steer" {
+  const cleaned = rawText.trim();
+  if (!cleaned) return "abort";
+  if (REDIRECT_HINT_RE.test(cleaned)) {
+    return "steer";
+  }
+  if (cleaned.length <= 16 && ABORT_EXACT_RE.test(cleaned)) {
+    return "abort";
+  }
+  return "steer";
+}

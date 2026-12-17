@@ -8,6 +8,7 @@ import {
   PipUserInputSchema,
   SentenceChunker,
   SidecarMessageSchema,
+  classifySteeringIntent,
   createDefaultConfig,
   getProviderPreset,
 } from "./index.js";
@@ -113,5 +114,17 @@ describe("@mingor/shared schemas", () => {
       updatedAt: Date.now(),
     });
     expect(skill.replayCount).toBe(0);
+  });
+
+  it("classifies short abort voice commands vs live mid-flight course corrections", () => {
+    expect(classifySteeringIntent("停下")).toBe("abort");
+    expect(classifySteeringIntent("算了！")).toBe("abort");
+    expect(classifySteeringIntent("stop")).toBe("abort");
+    expect(classifySteeringIntent("never mind")).toBe("abort");
+
+    expect(classifySteeringIntent("停一下，改成明天下午")).toBe("steer");
+    expect(classifySteeringIntent("不用 Safari，换成 Chrome")).toBe("steer");
+    expect(classifySteeringIntent("actually switch to Notes")).toBe("steer");
+    expect(classifySteeringIntent("帮我多查一下高铁票")).toBe("steer");
   });
 });

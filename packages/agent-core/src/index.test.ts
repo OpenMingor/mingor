@@ -1102,4 +1102,208 @@ describe("@mingor/agent-core", () => {
       "RIFF",
     );
   });
+
+  it("preempts remaining actions in a batch on mid-flight voice steering and re-plans with new direction", async () => {
+    const token = "d".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const executedBridgeActions: string[] = [];
+    const mockBridge = await startMockServer(async (req, res) => {
+      if (req.headers["authorization"] !== `Bearer ${token}`) {
+        res.writeHead(401).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const c of req) {
+        chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      }
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+        action: string;
+      };
+      executedBridgeActions.push(payload.action);
+
+      // While step 1 (launch_app) executes, inject live voice steering before step 2 (hotkey)
+      if (payload.action === "launch_app") {
+        const steerRes = await fetch(
+          `http://${sidecar.host}:${sidecar.port}/v1/agent/steer`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              disposition: "steer",
+              turn: {
+                turnId: "steer-voice-1",
+                inputChannel: "voice",
+                text: "不要 Safari，改成打开备忘录",
+                attachments: [],
+                timestamp: Date.now(),
+              },
+            }),
+          },
+        );
+        expect(steerRes.status).toBe(200);
+        const steerJson = (await steerRes.json()) as {
+          accepted: boolean;
+          appliedMode: string;
+        };
+        expect(steerJson.accepted).toBe(true);
+        expect(steerJson.appliedMode).toBe("steered_loop");
+      }
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, output: `Executed ${payload.action}` }));
+    });
+
+    const seenPrompts: string[] = [];
+    let callIdx = 0;
+    const mockLlm = await startMockServer(async (req, res) => {
+      callIdx += 1;
+      const chunks: Buffer[] = [];
+      for await (const c of req) {
+        chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      }
+      seenPrompts.push(Buffer.concat(chunks).toString("utf-8"));
+
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (callIdx === 1) {
+        const batch = `<mingor_actions>${JSON.stringify([
+          { tool: "desktop.launch_app", params: { appName: "Safari" } },
+          { tool: "desktop.hotkey", params: { modifiers: ["cmd"], key: "l" } },
+        ])}</mingor_actions>`;
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: batch } }] })}\n\n`);
+      } else {
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "收到插话，已改道处理备忘录！" } }] })}\n\n`,
+        );
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const cfg = createDefaultConfig();
+    cfg.actionApprovalPolicy = "auto_allow";
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+
+    const runRes = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/agent/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-steer-live-1",
+          inputChannel: "voice",
+          text: "帮我打开 Safari 并聚焦地址栏",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-steer",
+        hostBridgeUrl: mockBridge.url,
+      }),
+    });
+
+    const body = await runRes.text();
+    // Crucial: hotkey must be preempted and never executed after mid-flight steer arrived
+    expect(executedBridgeActions).toEqual(["launch_app"]);
+    expect(body).toContain('"type":"steered"');
+    expect(body).toContain("不要 Safari，改成打开备忘录");
+    expect(seenPrompts[1]).toContain("URGENT mid-flight user voice/text redirection");
+    expect(body).toContain("收到插话，已改道处理备忘录！");
+  });
+
+  it("immediately aborts a suspended approval run on voice abort steer without error events", async () => {
+    const token = "e".repeat(64);
+    const sidecar = await startAuthenticatedSidecar({ sessionToken: token });
+    cleanups.push(sidecar.close);
+
+    const mockBridge = await startMockServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, output: "clicked" }));
+    });
+
+    const mockLlm = await startMockServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const plan = `<mingor_actions>${JSON.stringify([
+        { tool: "desktop.click", params: { nx: 0.5, ny: 0.5 } },
+      ])}</mingor_actions>`;
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: plan } }] })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    const cfg = createDefaultConfig();
+    cfg.actionApprovalPolicy = "always_ask";
+    cfg.modelRouting.defaultProfile.baseUrl = mockLlm.url;
+
+    const runRes = await fetch(`http://${sidecar.host}:${sidecar.port}/v1/agent/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        turn: {
+          turnId: "turn-abort-live-1",
+          inputChannel: "voice",
+          text: "帮我点击屏幕正中",
+          attachments: [],
+          timestamp: Date.now(),
+        },
+        config: cfg,
+        apiKey: "sk-abort",
+        hostBridgeUrl: mockBridge.url,
+      }),
+    });
+
+    const reader = runRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let streamed = "";
+    let sentAbort = false;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      streamed += decoder.decode(value, { stream: true });
+      if (!sentAbort && streamed.includes('"type":"approval_required"')) {
+        sentAbort = true;
+        const steerRes = await fetch(
+          `http://${sidecar.host}:${sidecar.port}/v1/agent/steer`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              disposition: "abort",
+              turn: {
+                turnId: "steer-abort-1",
+                inputChannel: "voice",
+                text: "停下",
+                attachments: [],
+                timestamp: Date.now(),
+              },
+            }),
+          },
+        );
+        const steerJson = (await steerRes.json()) as {
+          accepted: boolean;
+          appliedMode: string;
+        };
+        expect(steerJson.accepted).toBe(true);
+        expect(steerJson.appliedMode).toBe("aborted_active");
+      }
+    }
+
+    expect(sentAbort).toBe(true);
+    expect(streamed).toContain('"type":"done"');
+    expect(streamed).not.toContain('"type":"error"');
+    expect(streamed).toContain("已按你的指令中止");
+  });
 });

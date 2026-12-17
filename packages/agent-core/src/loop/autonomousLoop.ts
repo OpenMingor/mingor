@@ -261,15 +261,25 @@ export class AutonomousAgentLoop {
 
       // Check mid-flight voice/text steering before each planning cycle
       if (this.steeringQueue.hasAbortSignal()) {
-        this.steeringQueue.drain();
+        const drained = this.steeringQueue.drain();
+        const abortInstruction =
+          drained.find((d) => d.disposition === "abort")?.input.text.trim() ||
+          "abort";
+        emit({
+          type: "steered",
+          turnId: turn.turnId,
+          disposition: "abort",
+          instruction: abortInstruction,
+        });
+        const abortMsg = "已按你的指令中止当前任务。";
         emit({
           type: "delta",
           turnId: turn.turnId,
-          text: "\n已按你的新指令中止当前多步执行。",
+          text: abortMsg,
         });
         return {
           completed: false,
-          finalText,
+          finalText: abortMsg,
           stepsExecuted: stepCounter,
           totalTokens: budgetGuard.getStats().totalTokens,
           recordedSkillSteps,
@@ -279,8 +289,15 @@ export class AutonomousAgentLoop {
 
       const steered = this.steeringQueue.drain();
       for (const s of steered) {
-        if (s.disposition === "steer" && s.input.text.trim()) {
-          steeringNotes.push(s.input.text.trim());
+        const txt = s.input.text.trim();
+        if (s.disposition === "steer" && txt) {
+          steeringNotes.push(txt);
+          emit({
+            type: "steered",
+            turnId: turn.turnId,
+            disposition: "steer",
+            instruction: txt,
+          });
         }
       }
 
@@ -313,7 +330,7 @@ export class AutonomousAgentLoop {
       if (steeringNotes.length > 0) {
         messages.push({
           role: "user",
-          content: `Mid-flight user correction(s): ${steeringNotes.join(" | ")}`,
+          content: `URGENT mid-flight user voice/text redirection (supersedes earlier conflicting sub-steps): ${steeringNotes.join(" | ")}`,
         });
       }
 
@@ -356,8 +373,36 @@ export class AutonomousAgentLoop {
       const batchOutputs: string[] = [];
       let latestRawSnapshot: string | undefined;
       let abortForUserTakeover: string | null = null;
+      let interruptedBySteer = false;
 
       for (const act of plannedActions) {
+        if (signal?.aborted || this.steeringQueue.hasAbortSignal()) {
+          const drained = this.steeringQueue.drain();
+          const abortInstruction =
+            drained.find((d) => d.disposition === "abort")?.input.text.trim() ||
+            "abort";
+          emit({
+            type: "steered",
+            turnId: turn.turnId,
+            disposition: "abort",
+            instruction: abortInstruction,
+          });
+          const abortMsg = "已按你的指令中止后续操作。";
+          emit({ type: "delta", turnId: turn.turnId, text: abortMsg });
+          return {
+            completed: false,
+            finalText: abortMsg,
+            stepsExecuted: stepCounter,
+            totalTokens: budgetGuard.getStats().totalTokens + usedTokens,
+            recordedSkillSteps,
+            stoppedReason: "user_abort",
+          };
+        }
+        if (this.steeringQueue.size() > 0) {
+          interruptedBySteer = true;
+          break;
+        }
+
         stepCounter += 1;
         const actionId = `loop-${turn.turnId}-${stepCounter}`;
         const rawParams = Object.fromEntries(
@@ -428,6 +473,36 @@ export class AutonomousAgentLoop {
         ) {
           latestRawSnapshot = outcome.output;
         }
+
+        // Check immediately after each action so mid-flight speech can preempt
+        // remaining actions in the same batch without waiting for the batch to finish.
+        if (this.steeringQueue.hasAbortSignal() || this.steeringQueue.size() > 0) {
+          interruptedBySteer = true;
+          break;
+        }
+      }
+
+      if (interruptedBySteer && this.steeringQueue.hasAbortSignal()) {
+        const drained = this.steeringQueue.drain();
+        const abortInstruction =
+          drained.find((d) => d.disposition === "abort")?.input.text.trim() ||
+          "abort";
+        emit({
+          type: "steered",
+          turnId: turn.turnId,
+          disposition: "abort",
+          instruction: abortInstruction,
+        });
+        const abortMsg = "已按你的指令中止后续操作。";
+        emit({ type: "delta", turnId: turn.turnId, text: abortMsg });
+        return {
+          completed: false,
+          finalText: abortMsg,
+          stepsExecuted: stepCounter,
+          totalTokens: budgetGuard.getStats().totalTokens + usedTokens,
+          recordedSkillSteps,
+          stoppedReason: "user_abort",
+        };
       }
 
       if (abortForUserTakeover) {
