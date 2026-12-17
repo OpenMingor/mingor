@@ -7,7 +7,7 @@ import {
   type MingorConfig,
   type OrbState,
 } from "@mingor/shared";
-import { BrandWispMark, CloseIcon, SearchIcon } from "../components/Icons";
+import { BrandWispMark, CloseIcon, MicIcon, SearchIcon } from "../components/Icons";
 import { getMessages } from "../i18n";
 import {
   hideDesktopWindow,
@@ -18,6 +18,7 @@ import {
   steerAutonomousAgent,
   submitUserTurn,
   subscribeAsync,
+  triggerVoiceFromUi,
 } from "../bridge";
 
 async function fileToAttachment(
@@ -76,9 +77,14 @@ export function CommandBarWindow(): React.ReactElement {
         void hideDesktopWindow("command-bar");
       }
     };
+    const onFocus = () => {
+      inputRef.current?.focus();
+    };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("focus", onFocus);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("focus", onFocus);
       unlistenCfg();
       unlistenState();
     };
@@ -129,37 +135,46 @@ export function CommandBarWindow(): React.ReactElement {
       cleanText = cleanText.slice(6).trim();
     }
 
-    try {
-      const payload = {
-        turnId: `turn-${Date.now()}`,
-        inputChannel: "text" as const,
-        text: cleanText,
-        attachments,
-        overrideExecutionMode: effectiveOverride,
-        timestamp: Date.now(),
-      };
-      if (isAgentBusy && attachments.length === 0 && cleanText) {
-        const disposition = classifySteeringIntent(cleanText);
-        const res = await steerAutonomousAgent(disposition, payload);
-        if (res.appliedMode === "no_active_run" && disposition !== "abort") {
-          if (autonomousMode) {
-            await runAutonomousAgent(payload);
-          } else {
-            await submitUserTurn(payload, []);
+    const payload = {
+      turnId: `turn-${Date.now()}`,
+      inputChannel: "text" as const,
+      text: cleanText,
+      attachments: [...attachments],
+      overrideExecutionMode: effectiveOverride,
+      timestamp: Date.now(),
+    };
+    const steerNow = isAgentBusy && attachments.length === 0 && Boolean(cleanText);
+    const useAutonomous = autonomousMode;
+
+    // Immediately clear and hide the command bar BEFORE awaiting LLM streaming,
+    // so the button feels instantaneous and OS focus returns to the target desktop app!
+    setText("");
+    setAttachments([]);
+    setOverrideMode("default");
+    setSending(false);
+    await hideDesktopWindow("command-bar");
+
+    void (async () => {
+      try {
+        if (steerNow) {
+          const disposition = classifySteeringIntent(cleanText);
+          const res = await steerAutonomousAgent(disposition, payload);
+          if (res.appliedMode === "no_active_run" && disposition !== "abort") {
+            if (useAutonomous) {
+              await runAutonomousAgent(payload);
+            } else {
+              await submitUserTurn(payload, []);
+            }
           }
+        } else if (useAutonomous) {
+          await runAutonomousAgent(payload);
+        } else {
+          await submitUserTurn(payload, []);
         }
-      } else if (autonomousMode) {
-        await runAutonomousAgent(payload);
-      } else {
-        await submitUserTurn(payload, []);
+      } catch {
+        // Rust side emits mingor://chat-stream error events directly to the Orb popover
       }
-      setText("");
-      setAttachments([]);
-      setOverrideMode("default");
-      await hideDesktopWindow("command-bar");
-    } finally {
-      setSending(false);
-    }
+    })();
   };
 
   return (
@@ -181,7 +196,11 @@ export function CommandBarWindow(): React.ReactElement {
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => void handlePaste(e)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing
+            ) {
               e.preventDefault();
               void handleSend();
             }
@@ -258,18 +277,29 @@ export function CommandBarWindow(): React.ReactElement {
           </button>
         </div>
 
-        <button
-          type="button"
-          className="btn-primary"
-          disabled={sending}
-          onClick={() => void handleSend()}
-        >
-          {sending
-            ? msg.commandBar.sending
-            : isAgentBusy && attachments.length === 0
-              ? msg.commandBar.steerSend
-              : msg.commandBar.send}
-        </button>
+        <div className="cmd-send-group">
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={() => void triggerVoiceFromUi()}
+            title={msg.commandBar.switchToVoice}
+          >
+            <MicIcon size={12} />
+            {msg.commandBar.voiceBtn}
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={sending}
+            onClick={() => void handleSend()}
+          >
+            {sending
+              ? msg.commandBar.sending
+              : isAgentBusy && attachments.length === 0
+                ? msg.commandBar.steerSend
+                : msg.commandBar.send}
+          </button>
+        </div>
       </div>
     </div>
   );

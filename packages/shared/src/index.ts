@@ -48,6 +48,9 @@ export const MicTriggerModeSchema = z.enum([
 ]);
 export type MicTriggerMode = z.infer<typeof MicTriggerModeSchema>;
 
+export const OrbClickActionSchema = z.enum(["command_bar", "voice"]);
+export type OrbClickAction = z.infer<typeof OrbClickActionSchema>;
+
 export const CostPresetSchema = z.enum(["eco", "balanced", "performance"]);
 export type CostPreset = z.infer<typeof CostPresetSchema>;
 
@@ -124,6 +127,7 @@ export const MingorConfigSchema = z.object({
   executionMode: ExecutionModeSchema,
   actionApprovalPolicy: ActionApprovalPolicySchema.default("always_ask"),
   showActionOverlay: z.boolean().default(true),
+  orbClickAction: OrbClickActionSchema.default("command_bar"),
   micTriggerMode: MicTriggerModeSchema,
   orbThemeId: z.string().min(1),
   orbSizePx: z.number().int().min(44).max(128),
@@ -188,6 +192,7 @@ export function createDefaultConfig(): MingorConfig {
     executionMode: "auto",
     actionApprovalPolicy: "always_ask",
     showActionOverlay: true,
+    orbClickAction: "command_bar",
     micTriggerMode: "push_to_talk",
     orbThemeId: "mist-wisp",
     orbSizePx: 76,

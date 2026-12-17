@@ -82,6 +82,10 @@ export interface UiMessages {
     virtualTitle: string;
     virtualDesc: string;
     micTrigger: string;
+    orbClickTitle: string;
+    orbClickSub: string;
+    orbClickText: string;
+    orbClickVoice: string;
     ptt: string;
     toggle: string;
     continuous: string;
@@ -191,6 +195,8 @@ export interface UiMessages {
     dockSettings: string;
     dockStop: string;
     ctxForm: string;
+    ctxClickToText: string;
+    ctxClickToVoice: string;
     ctxSilentOn: string;
     ctxSilentOff: string;
     ctxPrivacyOn: string;
@@ -210,6 +216,9 @@ export interface UiMessages {
     nativeAudioReadyBody: (secs: string) => string;
     voiceTipTitle: string;
     tooltip: string;
+    tooltipVoicePrimary: string;
+    finishVoice: string;
+    cancelVoice: string;
     thinkingLabel: string;
     actingLabel: string;
     stepsCompleted: (n: number) => string;
@@ -225,6 +234,8 @@ export interface UiMessages {
     singleStep: string;
     send: string;
     steerSend: string;
+    voiceBtn: string;
+    switchToVoice: string;
     sending: string;
     close: string;
   };
@@ -315,7 +326,11 @@ const ZH_CN: UiMessages = {
     hostDesc: "直接操控当前桌面",
     virtualTitle: "仅虚拟小窗",
     virtualDesc: "后台隔离，不抢鼠标",
-    micTrigger: "麦克风触发",
+    micTrigger: "键盘热键语音 (⌥Space)",
+    orbClickTitle: "单击灵体默认打开",
+    orbClickSub: "双击自动切换另一种方式，两者完全隔离不冲突",
+    orbClickText: "文字指令窗",
+    orbClickVoice: "语音对话",
     ptt: "按住说话",
     toggle: "单击开关",
     continuous: "全双工",
@@ -432,6 +447,8 @@ const ZH_CN: UiMessages = {
     dockSettings: "设置中心",
     dockStop: "硬件急停 (2×ESC)",
     ctxForm: "灵体形态",
+    ctxClickToText: "单击灵体改用文字指令",
+    ctxClickToVoice: "单击灵体改用语音对话",
     ctxSilentOn: "切换纯浮窗静音",
     ctxSilentOff: "恢复智能语音跟随",
     ctxPrivacyOn: "隐私暂停（闭眼休眠）",
@@ -451,7 +468,10 @@ const ZH_CN: UiMessages = {
     nativeAudioReadyBody: (secs) =>
       `✓ 原生麦克风与声波律动采集正常（已录 ${secs}s 16kHz WAV）。\n打开「设置 → 语音与灵体」，将 STT 切为 OpenAI / 硅基流动 SenseVoice / Groq 即可全链路语音对话。`,
     voiceTipTitle: "语音提示",
-    tooltip: "单击语音 · 拖动移动 · 双击指令 · 右键菜单",
+    tooltip: "单击文字输入 · 双击语音对话 · 拖动移动 · 右键菜单",
+    tooltipVoicePrimary: "单击语音对话 · 双击文字输入 · 拖动移动 · 右键菜单",
+    finishVoice: "完成并发送语音",
+    cancelVoice: "取消本次录音",
     thinkingLabel: "正在思考...",
     actingLabel: "正在执行...",
     stepsCompleted: (n) => `执行过程 (${n} 步)`,
@@ -467,6 +487,8 @@ const ZH_CN: UiMessages = {
     singleStep: "⚡ 智能执行",
     send: "发送 ↵",
     steerSend: "↪ 插话转向 ↵",
+    voiceBtn: "语音",
+    switchToVoice: "切换为语音输入 (Alt+Space)",
     sending: "发送中...",
     close: "关闭 (ESC)",
   },
@@ -557,7 +579,11 @@ const EN_US: UiMessages = {
     hostDesc: "Control local desktop directly",
     virtualTitle: "Virtual Stage PiP",
     virtualDesc: "Isolated browser, never steals cursor",
-    micTrigger: "Mic Trigger",
+    micTrigger: "Voice Hotkey (⌥Space)",
+    orbClickTitle: "Single-Click Companion",
+    orbClickSub: "Double-click opens the other mode with zero overlap",
+    orbClickText: "Text Command Bar",
+    orbClickVoice: "Voice Chat",
     ptt: "Push-to-Talk",
     toggle: "Toggle",
     continuous: "Continuous",
@@ -674,6 +700,8 @@ const EN_US: UiMessages = {
     dockSettings: "Settings",
     dockStop: "Emergency Stop (2×ESC)",
     ctxForm: "Companion Form",
+    ctxClickToText: "Click Companion → Text Bar",
+    ctxClickToVoice: "Click Companion → Voice",
     ctxSilentOn: "Switch to Silent HUD",
     ctxSilentOff: "Restore Smart Follow",
     ctxPrivacyOn: "Privacy Sleep",
@@ -693,7 +721,10 @@ const EN_US: UiMessages = {
     nativeAudioReadyBody: (secs) =>
       `✓ Native mic & spectrum verified (${secs}s 16kHz WAV).\nOpen Settings → Voice & Companion and switch STT to OpenAI / SenseVoice / Groq for full voice chat.`,
     voiceTipTitle: "Voice Notice",
-    tooltip: "Click to talk · Drag to move · Double-click command · Right-click menu",
+    tooltip: "Click for text · Double-click for voice · Drag to move · Right-click menu",
+    tooltipVoicePrimary: "Click for voice · Double-click for text · Drag to move · Right-click menu",
+    finishVoice: "Finish & send voice",
+    cancelVoice: "Cancel recording",
     thinkingLabel: "Thinking...",
     actingLabel: "Executing...",
     stepsCompleted: (n) => `Trace (${n} steps)`,
@@ -709,6 +740,8 @@ const EN_US: UiMessages = {
     singleStep: "⚡ Smart Auto",
     send: "Send ↵",
     steerSend: "↪ Steer ↵",
+    voiceBtn: "Voice",
+    switchToVoice: "Switch to voice input (Alt+Space)",
     sending: "Sending...",
     close: "Close (ESC)",
   },
@@ -799,7 +832,11 @@ const JA_JP: UiMessages = {
     hostDesc: "デスクトップを直接操作",
     virtualTitle: "仮想ステージ PiP",
     virtualDesc: "マウスを奪わず独立実行",
-    micTrigger: "マイクトリガー",
+    micTrigger: "音声ホットキー (⌥Space)",
+    orbClickTitle: "クリック時の動作",
+    orbClickSub: "ダブルクリックでもう一方を起動（競合なし）",
+    orbClickText: "テキスト入力",
+    orbClickVoice: "音声対話",
     ptt: "長押し通話",
     toggle: "クリック切替",
     continuous: "常時対話",
@@ -916,6 +953,8 @@ const JA_JP: UiMessages = {
     dockSettings: "設定",
     dockStop: "緊急停止 (2×ESC)",
     ctxForm: "外観切替",
+    ctxClickToText: "クリックをテキスト入力へ",
+    ctxClickToVoice: "クリックを音声対話へ",
     ctxSilentOn: "静音 HUD に切替",
     ctxSilentOff: "スマート追従に戻す",
     ctxPrivacyOn: "プライバシースリープ",
@@ -935,7 +974,10 @@ const JA_JP: UiMessages = {
     nativeAudioReadyBody: (secs) =>
       `✓ ネイティブマイク収音OK（${secs}秒 16kHz WAV）。\n「設定 → 音声とコンパニオン」で STT を OpenAI / SenseVoice / Groq に切り替えると音声対話が使えます。`,
     voiceTipTitle: "音声通知",
-    tooltip: "クリックで音声 · ドラッグで移動 · ダブルクリックで入力 · 右クリックメニュー",
+    tooltip: "クリックで入力 · ダブルクリックで音声 · ドラッグで移動 · 右クリック",
+    tooltipVoicePrimary: "クリックで音声 · ダブルクリックで入力 · ドラッグで移動 · 右クリック",
+    finishVoice: "録音終了して送信",
+    cancelVoice: "録音をキャンセル",
     thinkingLabel: "思考中...",
     actingLabel: "実行中...",
     stepsCompleted: (n) => `実行ログ (${n} 件)`,
@@ -951,6 +993,8 @@ const JA_JP: UiMessages = {
     singleStep: "⚡ スマート実行",
     send: "送信 ↵",
     steerSend: "↪ 軌道修正 ↵",
+    voiceBtn: "音声",
+    switchToVoice: "音声入力に切替 (Alt+Space)",
     sending: "送信中...",
     close: "閉じる (ESC)",
   },

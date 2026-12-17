@@ -132,6 +132,10 @@ fn default_approval_policy() -> String {
     "always_ask".into()
 }
 
+fn default_orb_click_action() -> String {
+    "command_bar".into()
+}
+
 /// Non-secret local preferences persisted under user config directory.
 /// API keys are strictly forbidden here and stored exclusively via `security::secret_store`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,6 +151,8 @@ pub struct MingorConfig {
     pub action_approval_policy: String,
     #[serde(default = "default_true")]
     pub show_action_overlay: bool,
+    #[serde(default = "default_orb_click_action")]
+    pub orb_click_action: String,
     pub mic_trigger_mode: String,
     pub orb_theme_id: String,
     pub orb_size_px: u32,
@@ -170,6 +176,7 @@ impl Default for MingorConfig {
             execution_mode: "auto".into(),
             action_approval_policy: default_approval_policy(),
             show_action_overlay: true,
+            orb_click_action: default_orb_click_action(),
             mic_trigger_mode: "push_to_talk".into(),
             orb_theme_id: "mist-wisp".into(),
             orb_size_px: 76,

@@ -24,13 +24,16 @@ import {
 } from "../components/Icons";
 import { getMessages, resolveLocale } from "../i18n";
 import {
+  hideDesktopWindow,
   isTauriRuntime,
   launchLocalApp,
+  listenCancelVoice,
   listenChatStream,
   listenConfigUpdated,
   listenHudNotice,
   listenOrbMoved,
   listenOrbState,
+  listenStartVoice,
   listenTurnChannel,
   listenVoiceHotkey,
   loadAppConfig,
@@ -195,6 +198,8 @@ export function OrbWindow(): React.ReactElement {
   const lastToolOutcomeRef = useRef<string>("");
   const isTaskBusyRef = useRef<boolean>(false);
   const steeringSessionRef = useRef<boolean>(false);
+  const activeAutoStopRef = useRef<boolean>(true);
+  const singleClickTimerRef = useRef<number | null>(null);
 
   const hasExpandedOverlay =
     Boolean(pendingApproval) ||
@@ -257,39 +262,58 @@ export function OrbWindow(): React.ReactElement {
     }
   }, []);
 
-  const startVoiceListening = useCallback(async () => {
-    wakeCompanion();
-    const t = msgRef.current.orb;
-    if (orbStateRef.current === "privacy_locked") {
-      setHudMeta(t.privacyLockedTitle);
-      setHudText(t.privacyLockedBody);
-      setShowHud(true);
-      return;
+  const cancelVoiceListening = useCallback(() => {
+    steeringSessionRef.current = false;
+    micRef.current?.cancel();
+    if (orbStateRef.current === "listening") {
+      setOrbState(isTaskBusyRef.current ? "acting" : "idle");
+      if (!isTaskBusyRef.current) {
+        setProcessLine("");
+      }
     }
+  }, []);
 
-    const mic = micRef.current;
-    const tts = ttsRef.current;
-    if (!mic || !tts) return;
+  const startVoiceListening = useCallback(
+    async (source: "click" | "hotkey_hold" = "click") => {
+      wakeCompanion();
+      const t = msgRef.current.orb;
+      if (orbStateRef.current === "privacy_locked") {
+        setHudMeta(t.privacyLockedTitle);
+        setHudText(t.privacyLockedBody);
+        setShowHud(true);
+        return;
+      }
 
-    const cfg = configRef.current;
-    if (tts.isSpeaking()) {
-      tts.stop();
-    }
+      const mic = micRef.current;
+      const tts = ttsRef.current;
+      if (!mic || !tts) return;
 
-    const busyNow = isTaskBusyRef.current;
-    steeringSessionRef.current = busyNow;
+      // Mutually exclusive with text command bar
+      void hideDesktopWindow("command-bar");
 
-    setOrbState("listening");
-    setShowHud(false);
-    setTraceExpanded(false);
-    setProcessLine(
-      `🎤 ${busyNow ? t.steeringListeningHint : t.listeningHint}`,
-    );
+      const cfg = configRef.current;
+      if (tts.isSpeaking()) {
+        tts.stop();
+      }
 
-    await mic.start(
-      cfg.voiceEngine,
-      { autoStopOnSilence: cfg.micTriggerMode !== "push_to_talk" },
-      {
+      const autoStop =
+        source === "click" || cfg.micTriggerMode !== "push_to_talk";
+      activeAutoStopRef.current = autoStop;
+
+      const busyNow = isTaskBusyRef.current;
+      steeringSessionRef.current = busyNow;
+
+      setOrbState("listening");
+      setShowHud(false);
+      setTraceExpanded(false);
+      setProcessLine(
+        `🎤 ${busyNow ? t.steeringListeningHint : t.listeningHint}`,
+      );
+
+      await mic.start(
+        cfg.voiceEngine,
+        { autoStopOnSilence: autoStop },
+        {
         onInterimTranscript: (interim) => {
           setProcessLine(`🎤 ${interim}`);
         },
@@ -472,8 +496,21 @@ export function OrbWindow(): React.ReactElement {
     const cleanups: Array<() => void> = [
       subscribeAsync(() => listenConfigUpdated((cfg) => setConfig(cfg))),
       subscribeAsync(() =>
+        listenCancelVoice(() => {
+          cancelVoiceListening();
+        }),
+      ),
+      subscribeAsync(() =>
+        listenStartVoice(() => {
+          void startVoiceListening("click");
+        }),
+      ),
+      subscribeAsync(() =>
         listenTurnChannel((channel) => {
           lastTurnChannelRef.current = channel;
+          if (channel === "text") {
+            cancelVoiceListening();
+          }
         }),
       ),
       subscribeAsync(() =>
@@ -516,7 +553,7 @@ export function OrbWindow(): React.ReactElement {
           const mode = configRef.current.micTriggerMode;
           if (mode === "push_to_talk") {
             if (payload.phase === "pressed") {
-              void startVoiceListening();
+              void startVoiceListening("hotkey_hold");
             } else {
               stopVoiceListening();
             }
@@ -524,7 +561,7 @@ export function OrbWindow(): React.ReactElement {
             if (micRef.current?.isActive()) {
               stopVoiceListening();
             } else {
-              void startVoiceListening();
+              void startVoiceListening("click");
             }
           }
         }),
@@ -719,12 +756,16 @@ export function OrbWindow(): React.ReactElement {
 
     return () => {
       alive = false;
+      if (singleClickTimerRef.current !== null) {
+        window.clearTimeout(singleClickTimerRef.current);
+        singleClickTimerRef.current = null;
+      }
       ttsRef.current?.setErrorHandler(null);
-      micRef.current?.stop();
+      micRef.current?.cancel();
       ttsRef.current?.stop();
       for (const cleanup of cleanups) cleanup();
     };
-  }, [startVoiceListening, stopVoiceListening, wakeCompanion]);
+  }, [cancelVoiceListening, startVoiceListening, stopVoiceListening, wakeCompanion]);
 
   useEffect(() => {
     const host = orbHostRef.current;
@@ -784,7 +825,7 @@ export function OrbWindow(): React.ReactElement {
           ts,
           cfg.voiceEngine,
           Boolean(tts?.isSpeaking()),
-          { autoStopOnSilence: cfg.micTriggerMode !== "push_to_talk" },
+          { autoStopOnSilence: activeAutoStopRef.current },
           { onBargeIn: () => tts?.stop() },
         );
         amp = Math.max(0.14, sample.amplitude);
@@ -843,8 +884,24 @@ export function OrbWindow(): React.ReactElement {
     if (micRef.current?.isActive()) {
       stopVoiceListening();
     } else {
-      void startVoiceListening();
+      void startVoiceListening("click");
     }
+  };
+
+  const openTextCommandBar = () => {
+    cancelVoiceListening();
+    lastTurnChannelRef.current = "text";
+    void toggleCommandBar();
+  };
+
+  const toggleClickActionPref = async () => {
+    const nextAction =
+      config.orbClickAction === "voice" ? "command_bar" : "voice";
+    const updated = await saveAppConfig({
+      ...config,
+      orbClickAction: nextAction,
+    });
+    setConfig(updated);
   };
 
   const toggleSilentMode = async () => {
@@ -944,6 +1001,34 @@ export function OrbWindow(): React.ReactElement {
     dragOffsetRef.current = [0, 0];
 
     if (!wasDrag) {
+      // Debounce 220ms so a double-click never accidentally triggers single-click voice/text
+      if (singleClickTimerRef.current !== null) {
+        window.clearTimeout(singleClickTimerRef.current);
+        singleClickTimerRef.current = null;
+      }
+      singleClickTimerRef.current = window.setTimeout(() => {
+        singleClickTimerRef.current = null;
+        if (micRef.current?.isActive()) {
+          stopVoiceListening();
+          return;
+        }
+        if (configRef.current.orbClickAction === "voice") {
+          void startVoiceListening("click");
+        } else {
+          openTextCommandBar();
+        }
+      }, 220);
+    }
+  };
+
+  const handleCompanionDoubleClick = () => {
+    if (singleClickTimerRef.current !== null) {
+      window.clearTimeout(singleClickTimerRef.current);
+      singleClickTimerRef.current = null;
+    }
+    if (configRef.current.orbClickAction === "voice") {
+      openTextCommandBar();
+    } else {
       toggleVoiceClick();
     }
   };
@@ -999,19 +1084,43 @@ export function OrbWindow(): React.ReactElement {
       )}
 
       {!pendingApproval && !showHud && processLine && !traceExpanded && (
-        <button
-          type="button"
-          className="process-ticker-pill"
-          onClick={() => setTraceExpanded(true)}
-          title={msg.orb.expandTrace}
-        >
-          <span className="ticker-pulse-dot" />
-          <span className="ticker-line-text">{processLine}</span>
-          {traceLines.length > 1 && (
-            <span className="ticker-step-count">{traceLines.length}</span>
+        <div className="process-ticker-pill">
+          <button
+            type="button"
+            className="ticker-main-btn"
+            onClick={() => {
+              if (!isListening) setTraceExpanded(true);
+            }}
+            title={isListening ? msg.orb.listeningHint : msg.orb.expandTrace}
+          >
+            <span className="ticker-pulse-dot" />
+            <span className="ticker-line-text">{processLine}</span>
+            {!isListening && traceLines.length > 1 && (
+              <span className="ticker-step-count">{traceLines.length}</span>
+            )}
+            {!isListening && <span className="ticker-chevron">▾</span>}
+          </button>
+          {isListening && (
+            <div className="ticker-voice-actions">
+              <button
+                type="button"
+                className="ticker-mini-btn confirm"
+                onClick={stopVoiceListening}
+                title={msg.orb.finishVoice}
+              >
+                <CheckIcon size={11} />
+              </button>
+              <button
+                type="button"
+                className="ticker-mini-btn cancel"
+                onClick={cancelVoiceListening}
+                title={msg.orb.cancelVoice}
+              >
+                <CloseIcon size={11} />
+              </button>
+            </div>
           )}
-          <span className="ticker-chevron">▾</span>
-        </button>
+        </div>
       )}
 
       {!pendingApproval && !showHud && processLine && traceExpanded && (
@@ -1143,18 +1252,21 @@ export function OrbWindow(): React.ReactElement {
         onPointerDown={handleCompanionPointerDown}
         onPointerMove={handleCompanionPointerMove}
         onPointerUp={handleCompanionPointerUp}
-        onDoubleClick={() => {
-          lastTurnChannelRef.current = "text";
-          void toggleCommandBar();
-        }}
+        onDoubleClick={handleCompanionDoubleClick}
         onContextMenu={handleContextMenu}
-        title={msg.orb.tooltip}
+        title={
+          config.orbClickAction === "voice"
+            ? msg.orb.tooltipVoicePrimary
+            : msg.orb.tooltip
+        }
       >
-        <span
-          className={`companion-state-chip ${orbState} ${showStateChip ? "force-visible" : ""}`}
-        >
-          {idleAsleep && orbState === "idle" ? "SLEEPING" : STATE_LABELS[orbState]}
-        </span>
+        {showStateChip && (
+          <span
+            className={`companion-state-chip ${orbState} force-visible`}
+          >
+            {idleAsleep && orbState === "idle" ? "SLEEPING" : STATE_LABELS[orbState]}
+          </span>
+        )}
         <div className="companion-canvas-host" ref={orbHostRef} />
       </div>
 
@@ -1170,10 +1282,7 @@ export function OrbWindow(): React.ReactElement {
         <button
           type="button"
           className="micro-dock-btn"
-          onClick={() => {
-            lastTurnChannelRef.current = "text";
-            void toggleCommandBar();
-          }}
+          onClick={openTextCommandBar}
           title={msg.orb.dockCommand}
         >
           <CommandIcon size={14} />
@@ -1246,6 +1355,25 @@ export function OrbWindow(): React.ReactElement {
             );
           })}
           <div className="ctx-divider" />
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              setContextMenu(null);
+              void toggleClickActionPref();
+            }}
+          >
+            <span>
+              {config.orbClickAction === "voice"
+                ? msg.orb.ctxClickToText
+                : msg.orb.ctxClickToVoice}
+            </span>
+            {config.orbClickAction === "voice" ? (
+              <CommandIcon size={13} />
+            ) : (
+              <MicIcon size={13} />
+            )}
+          </button>
           <button
             type="button"
             className="ctx-item"

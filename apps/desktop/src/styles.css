@@ -234,17 +234,16 @@ pre,
 .process-ticker-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  max-width: 288px;
+  gap: 5px;
+  max-width: 300px;
   height: 30px;
-  padding: 0 11px;
+  padding: 0 7px 0 11px;
   border-radius: 999px;
-  background: rgba(13, 16, 23, 0.9);
+  background: rgba(13, 16, 23, 0.92);
   border: 1px solid rgba(56, 189, 248, 0.28);
   color: #e2e8f0;
   font-size: 11.5px;
   line-height: 1;
-  cursor: pointer;
   box-shadow:
     0 10px 26px rgba(0, 0, 0, 0.45),
     0 0 14px rgba(56, 189, 248, 0.12);
@@ -256,6 +255,53 @@ pre,
 .process-ticker-pill:hover {
   border-color: rgba(56, 189, 248, 0.56);
   background: rgba(17, 22, 32, 0.96);
+}
+
+.ticker-main-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0 4px 0 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ticker-voice-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.ticker-mini-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: all 0.14s ease;
+}
+
+.ticker-mini-btn.confirm:hover {
+  border-color: rgba(52, 211, 153, 0.65);
+  background: rgba(16, 185, 129, 0.25);
+  color: #6ee7b7;
+}
+
+.ticker-mini-btn.cancel:hover {
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(239, 68, 68, 0.25);
+  color: #fca5a5;
 }
 
 .ticker-pulse-dot {
@@ -773,6 +819,13 @@ pre,
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
+}
+
+.cmd-send-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* ============================================================================

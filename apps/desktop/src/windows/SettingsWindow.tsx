@@ -17,6 +17,7 @@ import {
   type MicTriggerMode,
   type MingorConfig,
   type MingorSkill,
+  type OrbClickAction,
   type OrbState,
   type OutputMode,
   type SttMode,
@@ -1044,6 +1045,39 @@ export function SettingsWindow(): React.ReactElement {
 
             <div className="obs-card">
               <div className="control-list">
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">
+                      {msg.execution.orbClickTitle}
+                    </span>
+                    <span className="control-sub">
+                      {msg.execution.orbClickSub}
+                    </span>
+                  </div>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["command_bar", msg.execution.orbClickText],
+                        ["voice", msg.execution.orbClickVoice],
+                      ] as Array<[OrbClickAction, string]>
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`seg-btn ${(config.orbClickAction ?? "command_bar") === id ? "active" : ""}`}
+                        onClick={() =>
+                          void persistConfig(
+                            { ...config, orbClickAction: id },
+                            label,
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="control-row">
                   <span className="control-title">{msg.execution.micTrigger}</span>
                   <div className="segmented-control">

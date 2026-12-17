@@ -472,6 +472,25 @@ export async function listenTurnChannel(
   );
 }
 
+export async function listenCancelVoice(
+  cb: () => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen("mingor://cancel-voice", () => cb());
+}
+
+export async function listenStartVoice(
+  cb: () => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen("mingor://start-voice", () => cb());
+}
+
+export async function triggerVoiceFromUi(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("trigger_voice_from_ui");
+}
+
 export async function listenActionOverlay(
   cb: (evt: ActionOverlayEvent) => void,
 ): Promise<UnlistenFn> {

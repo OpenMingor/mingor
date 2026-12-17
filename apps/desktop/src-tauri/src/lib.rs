@@ -402,6 +402,7 @@ fn toggle_window_visibility(app: &AppHandle, label: &str) -> Result<bool, String
         if label == "command-bar" {
             let state = app.state::<AppRuntimeState>();
             capture_external_focus_now(&*state.platform);
+            let _ = app.emit("mingor://cancel-voice", ());
         }
         let _ = win.center();
         win.show().map_err(|e| e.to_string())?;
@@ -652,6 +653,15 @@ fn hide_window(app: AppHandle, label: String) -> Result<(), String> {
 #[tauri::command]
 fn toggle_command_bar(app: AppHandle) -> Result<bool, String> {
     toggle_window_visibility(&app, "command-bar")
+}
+
+#[tauri::command]
+fn trigger_voice_from_ui(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("command-bar") {
+        let _ = win.hide();
+    }
+    let _ = app.emit("mingor://start-voice", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -1524,6 +1534,9 @@ async fn submit_user_turn(
     };
 
     let my_turn_gen = state.active_turn_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    if turn.input_channel == "text" {
+        let _ = app.emit("mingor://cancel-voice", ());
+    }
     let _ = app.emit("mingor://orb-state", "thinking");
     let _ = app.emit("mingor://turn-channel", &turn.input_channel);
 
@@ -1575,9 +1588,22 @@ async fn submit_user_turn(
 
     let host_bridge_url = state.host_bridge_url.read().ok().and_then(|g| g.clone());
 
-    let endpoint = state.sidecar.get_or_spawn().await?;
+    let endpoint = match state.sidecar.get_or_spawn().await {
+        Ok(ep) => ep,
+        Err(err) => {
+            let _ = app.emit(
+                "mingor://chat-stream",
+                serde_json::json!({ "type": "error", "turnId": turn.turn_id, "message": err }),
+            );
+            if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
+                state.kill_switch.disarm_when_idle();
+                let _ = app.emit("mingor://orb-state", "idle");
+            }
+            return Err(err);
+        }
+    };
     let endpoint_base = endpoint.base_url();
-    let response = state
+    let response = match state
         .http
         .post(format!("{endpoint_base}/v1/chat/stream"))
         .header(
@@ -1594,13 +1620,35 @@ async fn submit_user_turn(
         }))
         .send()
         .await
-        .map_err(|e| format!("Failed connecting to Agent Core sidecar: {e}"))?;
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let err_msg = format!("Failed connecting to Agent Core sidecar: {e}");
+            let _ = app.emit(
+                "mingor://chat-stream",
+                serde_json::json!({ "type": "error", "turnId": turn.turn_id, "message": err_msg }),
+            );
+            if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
+                state.kill_switch.disarm_when_idle();
+                let _ = app.emit("mingor://orb-state", "idle");
+            }
+            return Err(err_msg);
+        }
+    };
 
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let _ = app.emit("mingor://orb-state", "idle");
-        return Err(format!("Sidecar rejected turn ({status}): {body}"));
+        let err_msg = format!("Sidecar rejected turn ({status}): {body}");
+        let _ = app.emit(
+            "mingor://chat-stream",
+            serde_json::json!({ "type": "error", "turnId": turn.turn_id, "message": err_msg }),
+        );
+        if state.active_turn_gen.load(Ordering::SeqCst) == my_turn_gen {
+            state.kill_switch.disarm_when_idle();
+            let _ = app.emit("mingor://orb-state", "idle");
+        }
+        return Err(err_msg);
     }
 
     let mut stream = response.bytes_stream();
@@ -1812,6 +1860,7 @@ pub fn run() {
             open_window,
             hide_window,
             toggle_command_bar,
+            trigger_voice_from_ui,
             trigger_emergency_stop,
             save_provider_secret,
             delete_provider_secret,

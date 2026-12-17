@@ -467,6 +467,58 @@ export class RealtimeMicCapture {
     this.unlistenSpectrum = null;
   }
 
+  /**
+   * Immediately aborts the active capture or in-flight transcription silently
+   * (discards audio, emits no transcript/info/error). Used when switching to
+   * text input or when the user explicitly clicks cancel.
+   */
+  cancel(): void {
+    this.sessionGen += 1;
+    const wasNative = this.nativeMode;
+    this.active = false;
+    this.transcribing = false;
+    this.nativeMode = false;
+    this.cleanupNativeListener();
+
+    if (wasNative) {
+      void stopNativeMic().catch(() => {});
+    }
+
+    if (this.recognition) {
+      try {
+        this.recognition.abort();
+      } catch {
+        // ignore
+      }
+      this.recognition = null;
+    }
+
+    if (this.recorder && this.recorder.state !== "inactive") {
+      this.recorder.onstop = null;
+      try {
+        this.recorder.stop();
+      } catch {
+        // ignore
+      }
+      this.recorder = null;
+    }
+
+    if (this.stream) {
+      for (const track of this.stream.getTracks()) {
+        track.stop();
+      }
+      this.stream = null;
+    }
+
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+    }
+    this.analyser = null;
+    this.freqBins = null;
+    this.timeBins = null;
+  }
+
   stop(): void {
     if (!this.active) return;
     this.active = false;

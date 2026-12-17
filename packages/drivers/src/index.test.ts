@@ -380,6 +380,20 @@ describe("@mingor/drivers", () => {
       shouldAutoEscalateToAgentLoop(fileTurn, router.route(fileTurn, "auto")),
     ).toBe(true);
 
+    const desktopTypeTurn = {
+      turnId: "t-desktop-type",
+      inputChannel: "text" as const,
+      text: "你能操作我当前屏幕的使用的app，输入框中输入，“测试”",
+      attachments: [],
+      timestamp: Date.now(),
+    };
+    expect(
+      shouldAutoEscalateToAgentLoop(
+        desktopTypeTurn,
+        router.route(desktopTypeTurn, "auto"),
+      ),
+    ).toBe(true);
+
     const chatTurn = {
       turnId: "t-chat",
       inputChannel: "text" as const,
