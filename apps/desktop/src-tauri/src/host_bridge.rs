@@ -271,6 +271,29 @@ fn resolve_action_display_id(
     ctx.platform.resolve_display_for_target(None)
 }
 
+fn canonical_app_alias(raw: &str) -> &str {
+    match raw {
+        "谷歌浏览器" | "google chrome" | "chrome" | "chrome浏览器" | "浏览器" => {
+            "google chrome"
+        }
+        "safari" | "safari浏览器" => "safari",
+        "microsoft edge" | "edge" => "microsoft edge",
+        "备忘录" | "notes" | "apple notes" => "notes",
+        "提醒事项" | "提醒" | "reminders" => "reminders",
+        "网易云音乐" | "网易云" | "netease music" | "netease cloud music" | "neteasemusic" => {
+            "neteasemusic"
+        }
+        "微信" | "wechat" => "wechat",
+        "邮件" | "mail" => "mail",
+        "访达" | "finder" => "finder",
+        "终端" | "terminal" => "terminal",
+        "系统设置" | "设置" | "system settings" | "system preferences" => "system settings",
+        "日历" | "calendar" => "calendar",
+        "计算器" | "calculator" => "calculator",
+        other => other,
+    }
+}
+
 fn foreground_matches_target(fg_name: &str, fg_id: &str, requested: &str) -> bool {
     let req = requested.trim().to_lowercase();
     if req.is_empty() {
@@ -281,20 +304,14 @@ fn foreground_matches_target(fg_name: &str, fg_id: &str, requested: &str) -> boo
     if name == req || id == req || name.contains(&req) || req.contains(&name) || id.contains(&req) {
         return true;
     }
-    let canonical = match req.as_str() {
-        "谷歌浏览器" | "google chrome" | "chrome" | "chrome浏览器" | "浏览器" => {
-            "google chrome"
-        }
-        "备忘录" | "notes" | "apple notes" => "notes",
-        "提醒事项" | "提醒" | "reminders" => "reminders",
-        "网易云音乐" | "网易云" | "netease music" | "neteasemusic" => "neteasemusic",
-        "微信" | "wechat" => "wechat",
-        "邮件" | "mail" => "mail",
-        "访达" | "finder" => "finder",
-        "终端" | "terminal" => "terminal",
-        _ => req.as_str(),
-    };
-    name.contains(canonical) || id.contains(canonical)
+    let req_canon = canonical_app_alias(&req);
+    let name_canon = canonical_app_alias(&name);
+    if !req_canon.is_empty()
+        && (name_canon == req_canon || name.contains(req_canon) || id.contains(req_canon))
+    {
+        return true;
+    }
+    !name_canon.is_empty() && req.contains(name_canon)
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -317,10 +334,9 @@ fn resolve_target_window(
 ) -> Option<ExternalWindowRef> {
     let windows = platform.list_visible_windows(12).unwrap_or_default();
     if let Some(name) = requested_app.map(str::trim).filter(|s| !s.is_empty()) {
-        let lower = name.to_lowercase();
         if let Some(found) = windows
             .iter()
-            .find(|w| w.app_name.to_lowercase().contains(&lower))
+            .find(|w| foreground_matches_target(&w.app_name, &w.app_id, name))
         {
             return Some(ExternalWindowRef {
                 app_id: requested_id
@@ -480,10 +496,23 @@ pub fn execute_host_action(
                         })
                         .enumerate()
                         .map(|(i, w)| {
+                            let ext = ExternalWindowRef {
+                                app_id: w.app_id.clone(),
+                                app_name: w.app_name.clone(),
+                                window_title: w.window_title.clone(),
+                                pid: w.pid.unwrap_or(0),
+                            };
+                            let disp = ctx.platform.resolve_display_for_target(Some(&ext));
                             if w.window_title.is_empty() {
-                                format!("{}. {}", i + 1, w.app_name)
+                                format!("{}. {} [display: {}]", i + 1, w.app_name, disp)
                             } else {
-                                format!("{}. {} — {}", i + 1, w.app_name, w.window_title)
+                                format!(
+                                    "{}. {} — {} [display: {}]",
+                                    i + 1,
+                                    w.app_name,
+                                    w.window_title,
+                                    disp
+                                )
                             }
                         })
                         .collect();
@@ -984,34 +1013,21 @@ pub fn execute_host_action(
                         pid: 0,
                     };
                     if ctx.platform.platform_name() != "mock" {
-                        let expected_lower = app_name.to_lowercase();
                         let deadline =
                             std::time::Instant::now() + std::time::Duration::from_millis(1500);
                         while std::time::Instant::now() < deadline {
                             std::thread::sleep(std::time::Duration::from_millis(80));
                             if let Ok(fg) = ctx.platform.get_foreground_app() {
-                                if !fg.is_mingor_self {
-                                    let fg_name = fg.app_name.to_lowercase();
-                                    let fg_id = fg.app_id.to_lowercase();
-                                    if fg_name.contains(&expected_lower)
-                                        || expected_lower.contains(&fg_name)
-                                        || fg_id.contains(&expected_lower)
-                                        || (expected_lower == "备忘录"
-                                            && (fg_name.contains("notes")
-                                                || fg_id.contains("apple.notes")))
-                                        || ((expected_lower == "提醒事项"
-                                            || expected_lower == "提醒")
-                                            && (fg_name.contains("reminders")
-                                                || fg_id.contains("apple.reminders")))
-                                    {
-                                        settled_ref = ExternalWindowRef {
-                                            app_id: fg.app_id,
-                                            app_name: fg.app_name,
-                                            window_title: fg.window_title,
-                                            pid: fg.pid,
-                                        };
-                                        break;
-                                    }
+                                if !fg.is_mingor_self
+                                    && foreground_matches_target(&fg.app_name, &fg.app_id, app_name)
+                                {
+                                    settled_ref = ExternalWindowRef {
+                                        app_id: fg.app_id,
+                                        app_name: fg.app_name,
+                                        window_title: fg.window_title,
+                                        pid: fg.pid,
+                                    };
+                                    break;
                                 }
                             }
                         }
@@ -1884,12 +1900,15 @@ mod tests {
         let last_click = recorded.iter().rfind(|e| e.kind == "click").unwrap();
         assert_eq!(last_click.display_id.as_deref(), Some("display:2"));
 
-        // Foreground alias matching avoids resetting Omnibox focus on already-focused Chrome
+        // Foreground alias matching works bidirectionally (zh <-> en) so localized
+        // macOS window names like "备忘录" match "Notes" and "Google Chrome" matches "谷歌浏览器".
         assert!(foreground_matches_target(
             "Google Chrome",
             "com.google.Chrome",
             "谷歌浏览器"
         ));
+        assert!(foreground_matches_target("备忘录", "", "Notes"));
+        assert!(foreground_matches_target("访达", "", "Finder"));
         assert!(!foreground_matches_target(
             "Notes",
             "com.apple.Notes",

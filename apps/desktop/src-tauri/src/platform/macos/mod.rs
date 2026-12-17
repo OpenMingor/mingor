@@ -7,7 +7,7 @@ use ring::digest::{Context as Sha256Context, SHA256};
 #[cfg(target_os = "macos")]
 use ring::rand::{SecureRandom, SystemRandom};
 #[cfg(target_os = "macos")]
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_void, CStr, CString};
 #[cfg(target_os = "macos")]
@@ -125,6 +125,8 @@ mod native_cg {
         pub fn CFGetTypeID(cf: *const c_void) -> usize;
         pub fn CFStringGetTypeID() -> usize;
         pub fn CFArrayGetTypeID() -> usize;
+        pub fn CFURLGetTypeID() -> usize;
+        pub fn CFURLGetString(an_url: *const c_void) -> *const c_void;
         pub fn CFDictionaryCreate(
             allocator: *const c_void,
             keys: *const *const c_void,
@@ -561,11 +563,15 @@ mod native_cg {
 
             let pid_hit = pid > 0 && win_pid == pid;
             let owner_lower = owner.to_lowercase();
+            let owner_canon = super::canonicalize_macos_app_name(&owner).to_lowercase();
             let name_hit = !target_lower.is_empty()
                 && (owner_lower == target_lower
                     || owner_lower == target_canon
+                    || owner_canon == target_lower
+                    || owner_canon == target_canon
                     || owner_lower.contains(&target_lower)
                     || owner_lower.contains(&target_canon)
+                    || owner_canon.contains(&target_canon)
                     || target_lower.contains(&owner_lower));
             if pid_hit || name_hit {
                 let x = dict_get_f64(bounds_dict, &k_x).unwrap_or(0.0);
@@ -598,6 +604,25 @@ mod native_cg {
         cf_string_to_rust(val.as_ptr())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+    }
+
+    pub fn ax_get_url(elem: *const c_void, attr_name: &str) -> Option<String> {
+        let val = ax_copy_attr(elem, attr_name)?;
+        unsafe {
+            let tid = CFGetTypeID(val.as_ptr());
+            if tid == CFStringGetTypeID() {
+                return cf_string_to_rust(val.as_ptr())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+            }
+            if tid == CFURLGetTypeID() {
+                let cf_s = CFURLGetString(val.as_ptr());
+                return cf_string_to_rust(cf_s)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+            }
+        }
+        None
     }
 
     pub fn ax_get_point(elem: *const c_void, attr_name: &str) -> Option<CGPoint> {
@@ -759,9 +784,15 @@ fn is_useful_ax_role(role: &str) -> bool {
 fn is_layout_passthrough_ax_role(role: &str) -> bool {
     matches!(
         role,
-        "AXGroup"
+        "AXWindow"
+            | "AXGroup"
             | "AXScrollArea"
             | "AXSplitGroup"
+            | "AXTabGroup"
+            | "AXToolbar"
+            | "AXBrowser"
+            | "AXSheet"
+            | "AXUnknown"
             | "AXLayoutArea"
             | "AXLayoutItem"
             | "AXGenericElement"
@@ -769,7 +800,25 @@ fn is_layout_passthrough_ax_role(role: &str) -> bool {
             | "AXList"
             | "AXOutline"
             | "AXTable"
+            | "AXLandmarkMain"
+            | "AXLandmarkNavigation"
+            | "AXLandmarkBanner"
+            | "AXLandmarkContentInfo"
+            | "AXLandmarkSearch"
+            | "AXLandmarkRegion"
+            | "AXSection"
     )
+}
+
+#[cfg(target_os = "macos")]
+fn is_likely_browser_app(app_name: &str) -> bool {
+    let lower = canonicalize_macos_app_name(app_name).to_lowercase();
+    lower.contains("chrome")
+        || lower.contains("safari")
+        || lower.contains("edge")
+        || lower.contains("firefox")
+        || lower.contains("arc")
+        || lower.contains("brave")
 }
 
 #[cfg(target_os = "macos")]
@@ -1183,9 +1232,20 @@ impl AccessibilityProvider for MacOsPlatform {
         let pid = if target.pid > 0 {
             target.pid
         } else {
-            query_visible_cg_windows(12)
+            let want_lower = target.app_name.trim().to_lowercase();
+            let want_canon = canonicalize_macos_app_name(&target.app_name).to_lowercase();
+            query_visible_cg_windows(16)
                 .into_iter()
-                .find(|w| w.app_name.eq_ignore_ascii_case(&target.app_name))
+                .find(|w| {
+                    let wl = w.app_name.to_lowercase();
+                    let wc = canonicalize_macos_app_name(&w.app_name).to_lowercase();
+                    wl == want_lower
+                        || wl == want_canon
+                        || wc == want_lower
+                        || wc == want_canon
+                        || wl.contains(&want_lower)
+                        || wc.contains(&want_canon)
+                })
                 .and_then(|w| w.pid)
                 .unwrap_or(0)
         };
@@ -1285,99 +1345,266 @@ impl AccessibilityProvider for MacOsPlatform {
         let disp_h = target_display.height.max(1.0);
         let target_display_id = target_display.display_id.clone();
 
-        let depth_cap = max_depth.clamp(1, 18);
-        let mut nodes: Vec<UiTreeNode> = Vec::new();
-        let mut web_text_parts: Vec<String> = Vec::new();
-        let mut web_text_chars: usize = 0;
-        let mut queue: VecDeque<(OwnedCf, u8, bool)> = VecDeque::new();
-        queue.push_back((root, 0, false));
+        let depth_cap = max_depth.clamp(1, 20);
+        let is_browser = is_likely_browser_app(&target.app_name);
 
-        let mut visited = 0usize;
-        const MAX_VISITED: usize = 1200;
-        const MAX_NODES: usize = 120;
-        const MAX_WEB_TEXT_CHARS: usize = 3200;
+        // Two-stage extraction:
+        // 1) Chrome / native app shell BFS (capped at 70 shell controls when a web area
+        //    is present so tab strips & bookmark bars never starve webpage controls).
+        // 2) Dedicated document-order DFS inside `AXWebArea` so webpage URL, title,
+        //    readable body text (deduplicated against repeated nav labels), and clickable
+        //    in-page links/inputs are captured cleanly.
+        const MAX_SHELL_VISITED: usize = 900;
+        const MAX_WEB_VISITED: usize = 2600;
+        const MAX_SHELL_NODES_BROWSER: usize = 55;
+        const MAX_TOTAL_NODES: usize = 120;
+        const MAX_WEB_TEXT_CHARS: usize = 4200;
 
-        while let Some((elem, depth, in_web_area)) = queue.pop_front() {
-            if visited >= MAX_VISITED
-                || (nodes.len() >= MAX_NODES && web_text_chars >= MAX_WEB_TEXT_CHARS)
-            {
-                break;
-            }
-            visited += 1;
+        let read_node_label = |elem_ptr: *const c_void, role: &str| -> String {
+            let base = ax_get_string(elem_ptr, "AXTitle")
+                .or_else(|| ax_get_string(elem_ptr, "AXDescription"))
+                .or_else(|| ax_get_string(elem_ptr, "AXPlaceholderValue"))
+                .or_else(|| ax_get_string(elem_ptr, "AXValue"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
 
-            let role = ax_get_string(elem.as_ptr(), "AXRole").unwrap_or_default();
-            let next_in_web = in_web_area || role == "AXWebArea";
-
-            if is_useful_ax_role(&role) {
-                let label = ax_get_string(elem.as_ptr(), "AXTitle")
-                    .or_else(|| ax_get_string(elem.as_ptr(), "AXDescription"))
-                    .or_else(|| ax_get_string(elem.as_ptr(), "AXPlaceholderValue"))
-                    .or_else(|| ax_get_string(elem.as_ptr(), "AXValue"))
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-
-                if next_in_web
-                    && web_text_chars < MAX_WEB_TEXT_CHARS
-                    && matches!(role.as_str(), "AXStaticText" | "AXHeading" | "AXLink")
-                    && label.chars().count() >= 2
-                {
-                    let snippet: String = label.chars().take(240).collect();
-                    if web_text_parts.last().map(String::as_str) != Some(snippet.as_str()) {
-                        web_text_chars += snippet.chars().count();
-                        web_text_parts.push(snippet);
+            let is_input_role = matches!(
+                role,
+                "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
+            );
+            if is_input_role {
+                let subrole = ax_get_string(elem_ptr, "AXSubrole").unwrap_or_default();
+                if subrole != "AXSecureTextField" {
+                    if let Some(val) = ax_get_string(elem_ptr, "AXValue") {
+                        let clean_val: String = val.trim().chars().take(120).collect();
+                        if !clean_val.is_empty() && clean_val != base && !base.contains(&clean_val)
+                        {
+                            if base.is_empty() {
+                                return clean_val;
+                            }
+                            return format!("{base} [value: {clean_val}]");
+                        }
                     }
                 }
+            }
+            base
+        };
 
-                let compact_label: String = label.chars().take(80).collect();
+        let try_push_node =
+            |nodes: &mut Vec<UiTreeNode>, elem_ptr: *const c_void, role: &str, label: &str| {
+                if nodes.len() >= MAX_TOTAL_NODES {
+                    return;
+                }
+                let compact_label: String = label.chars().take(100).collect();
                 let is_input_role = matches!(
-                    role.as_str(),
+                    role,
                     "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
                 );
-                if nodes.len() < MAX_NODES && (!compact_label.is_empty() || is_input_role) {
-                    if let (Some(pos), Some(sz)) = (
-                        ax_get_point(elem.as_ptr(), "AXPosition"),
-                        ax_get_size(elem.as_ptr(), "AXSize"),
-                    ) {
-                        if sz.width >= 4.0 && sz.height >= 4.0 {
-                            let cx = pos.x + sz.width / 2.0;
-                            let cy = pos.y + sz.height / 2.0;
-                            let nx = (cx - target_display.origin_x) / disp_w;
-                            let ny = (cy - target_display.origin_y) / disp_h;
-                            if (-0.02..=1.02).contains(&nx) && (-0.02..=1.02).contains(&ny) {
-                                nodes.push(UiTreeNode {
-                                    id: format!("ax-{}", nodes.len() + 1),
-                                    role: role.clone(),
-                                    label: compact_label,
-                                    bounds: DisplayNormalizedCoord {
-                                        display_id: target_display_id.clone(),
-                                        nx: nx.clamp(0.0, 1.0),
-                                        ny: ny.clamp(0.0, 1.0),
-                                    },
-                                });
+                if compact_label.is_empty() && !is_input_role {
+                    return;
+                }
+                if let (Some(pos), Some(sz)) = (
+                    ax_get_point(elem_ptr, "AXPosition"),
+                    ax_get_size(elem_ptr, "AXSize"),
+                ) {
+                    if sz.width >= 4.0 && sz.height >= 4.0 {
+                        let cx = pos.x + sz.width / 2.0;
+                        let cy = pos.y + sz.height / 2.0;
+                        let nx = (cx - target_display.origin_x) / disp_w;
+                        let ny = (cy - target_display.origin_y) / disp_h;
+                        if (-0.02..=1.02).contains(&nx) && (-0.02..=1.02).contains(&ny) {
+                            nodes.push(UiTreeNode {
+                                id: format!("ax-{}", nodes.len() + 1),
+                                role: role.to_string(),
+                                label: compact_label,
+                                bounds: DisplayNormalizedCoord {
+                                    display_id: target_display_id.clone(),
+                                    nx: nx.clamp(0.0, 1.0),
+                                    ny: ny.clamp(0.0, 1.0),
+                                },
+                            });
+                        }
+                    }
+                }
+            };
+
+        let mut shell_nodes: Vec<UiTreeNode> = Vec::new();
+        let mut web_areas: Vec<OwnedCf> = Vec::new();
+        let shell_node_cap = if is_browser {
+            MAX_SHELL_NODES_BROWSER
+        } else {
+            MAX_TOTAL_NODES
+        };
+
+        let scan_shell = |root_cf: OwnedCf,
+                          shell_nodes: &mut Vec<UiTreeNode>,
+                          web_areas: &mut Vec<OwnedCf>| {
+            let mut queue: VecDeque<(OwnedCf, u8)> = VecDeque::new();
+            queue.push_back((root_cf, 0));
+            let mut visited = 0usize;
+
+            while let Some((elem, depth)) = queue.pop_front() {
+                if visited >= MAX_SHELL_VISITED {
+                    break;
+                }
+                visited += 1;
+
+                let role = ax_get_string(elem.as_ptr(), "AXRole").unwrap_or_default();
+                if role == "AXWebArea" {
+                    web_areas.push(elem);
+                    continue;
+                }
+
+                if is_useful_ax_role(&role) && shell_nodes.len() < shell_node_cap {
+                    let label = read_node_label(elem.as_ptr(), &role);
+                    try_push_node(shell_nodes, elem.as_ptr(), &role, &label);
+                }
+
+                let next_depth = if is_layout_passthrough_ax_role(&role) {
+                    depth
+                } else {
+                    depth.saturating_add(1)
+                };
+
+                if depth < depth_cap {
+                    if let Some(children) = ax_copy_attr(elem.as_ptr(), "AXChildren") {
+                        unsafe {
+                            if CFGetTypeID(children.as_ptr()) == CFArrayGetTypeID() {
+                                let count = CFArrayGetCount(children.as_ptr()).min(80);
+                                let ax_type = AXUIElementGetTypeID();
+                                for idx in 0..count {
+                                    let child = CFArrayGetValueAtIndex(children.as_ptr(), idx);
+                                    if !child.is_null() && CFGetTypeID(child) == ax_type {
+                                        if let Some(retained) = OwnedCf::retain_borrowed(child) {
+                                            queue.push_back((retained, next_depth));
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        };
 
-            let next_depth = if is_layout_passthrough_ax_role(&role) {
-                depth
-            } else {
-                depth.saturating_add(1)
-            };
+        // Keep a retained handle to `root` in case Chromium needs a brief warm-up retry
+        // right after enabling `AXManualAccessibility`.
+        let root_retry = if is_browser {
+            OwnedCf::retain_borrowed(root.as_ptr())
+        } else {
+            None
+        };
+        scan_shell(root, &mut shell_nodes, &mut web_areas);
 
-            if depth < depth_cap {
-                if let Some(children) = ax_copy_attr(elem.as_ptr(), "AXChildren") {
-                    unsafe {
-                        if CFGetTypeID(children.as_ptr()) == CFArrayGetTypeID() {
-                            let count = CFArrayGetCount(children.as_ptr()).min(64);
-                            let ax_type = AXUIElementGetTypeID();
-                            for idx in 0..count {
-                                let child = CFArrayGetValueAtIndex(children.as_ptr(), idx);
-                                if !child.is_null() && CFGetTypeID(child) == ax_type {
-                                    if let Some(retained) = OwnedCf::retain_borrowed(child) {
-                                        queue.push_back((retained, next_depth, next_in_web));
+        if is_browser && web_areas.is_empty() {
+            if let Some(retry_root) = root_retry {
+                thread::sleep(Duration::from_millis(75));
+                shell_nodes.clear();
+                scan_shell(retry_root, &mut shell_nodes, &mut web_areas);
+            }
+        }
+
+        let mut nodes = shell_nodes;
+        let mut web_text_parts: Vec<String> = Vec::new();
+        let mut web_text_chars: usize = 0;
+        let mut seen_short_snippets: HashSet<String> = HashSet::new();
+
+        // Stage 2: Document-order DFS traversal of each discovered `AXWebArea`
+        for area in web_areas.into_iter().take(2) {
+            if let Some(page_title) = ax_get_string(area.as_ptr(), "AXTitle") {
+                let line = format!(
+                    "Page Title: {}",
+                    page_title.chars().take(180).collect::<String>()
+                );
+                web_text_chars += line.chars().count();
+                web_text_parts.push(line);
+            }
+            if let Some(page_url) = ax_get_url(area.as_ptr(), "AXURL") {
+                let line = format!(
+                    "Page URL: {}",
+                    page_url.chars().take(260).collect::<String>()
+                );
+                web_text_chars += line.chars().count();
+                web_text_parts.push(line);
+            }
+
+            let mut stack: Vec<(OwnedCf, u8)> = vec![(area, 0)];
+            let mut web_visited = 0usize;
+
+            while let Some((elem, depth)) = stack.pop() {
+                if web_visited >= MAX_WEB_VISITED
+                    || (nodes.len() >= MAX_TOTAL_NODES && web_text_chars >= MAX_WEB_TEXT_CHARS)
+                {
+                    break;
+                }
+                web_visited += 1;
+
+                let role = ax_get_string(elem.as_ptr(), "AXRole").unwrap_or_default();
+                if is_useful_ax_role(&role) {
+                    let label = read_node_label(elem.as_ptr(), &role);
+
+                    // Collect clean, deduplicated readable text in natural top-to-bottom order
+                    if web_text_chars < MAX_WEB_TEXT_CHARS
+                        && matches!(role.as_str(), "AXStaticText" | "AXHeading" | "AXLink")
+                        && label.chars().count() >= 2
+                    {
+                        let snippet: String = label
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(280)
+                            .collect();
+                        let dedup_ok = if snippet.chars().count() <= 36 {
+                            seen_short_snippets.insert(snippet.clone())
+                        } else {
+                            web_text_parts.last().map(String::as_str) != Some(snippet.as_str())
+                        };
+                        if !snippet.is_empty() && dedup_ok {
+                            web_text_chars += snippet.chars().count();
+                            web_text_parts.push(snippet);
+                        }
+                    }
+
+                    // Prioritize interactive controls inside the webpage (links, buttons, inputs)
+                    let is_interactive_web_role = matches!(
+                        role.as_str(),
+                        "AXLink"
+                            | "AXButton"
+                            | "AXTextField"
+                            | "AXTextArea"
+                            | "AXSearchField"
+                            | "AXComboBox"
+                            | "AXCheckBox"
+                            | "AXRadioButton"
+                            | "AXPopUpButton"
+                            | "AXTab"
+                    );
+                    if is_interactive_web_role {
+                        try_push_node(&mut nodes, elem.as_ptr(), &role, &label);
+                    }
+                }
+
+                let next_depth = if is_layout_passthrough_ax_role(&role) {
+                    depth
+                } else {
+                    depth.saturating_add(1)
+                };
+
+                if depth < depth_cap {
+                    if let Some(children) = ax_copy_attr(elem.as_ptr(), "AXChildren") {
+                        unsafe {
+                            if CFGetTypeID(children.as_ptr()) == CFArrayGetTypeID() {
+                                let count = CFArrayGetCount(children.as_ptr()).min(96);
+                                let ax_type = AXUIElementGetTypeID();
+                                // Push in reverse so `stack.pop()` visits in natural document order
+                                for idx in (0..count).rev() {
+                                    let child = CFArrayGetValueAtIndex(children.as_ptr(), idx);
+                                    if !child.is_null() && CFGetTypeID(child) == ax_type {
+                                        if let Some(retained) = OwnedCf::retain_borrowed(child) {
+                                            stack.push((retained, next_depth));
+                                        }
                                     }
                                 }
                             }
@@ -2602,5 +2829,117 @@ mod tests {
                     || a.name.eq_ignore_ascii_case("Notes")),
             "should include standard macOS applications"
         );
+    }
+
+    #[test]
+    #[ignore = "live local diagnostic inspecting connected displays and running Chrome window"]
+    fn macos_live_multimonitor_and_browser_read_diagnostic() {
+        let platform = MacOsPlatform::new();
+        let perms = platform.check_permissions();
+        println!("PERMISSIONS: {:?}", perms);
+
+        let displays = platform.list_displays();
+        println!("DISPLAYS ({}):", displays.len());
+        for d in &displays {
+            println!("  - {:?}", d);
+        }
+
+        let wins = platform.list_visible_windows(16).unwrap_or_default();
+        println!("VISIBLE WINDOWS ({}):", wins.len());
+        for w in &wins {
+            let ext = ExternalWindowRef {
+                app_id: w.app_id.clone(),
+                app_name: w.app_name.clone(),
+                window_title: w.window_title.clone(),
+                pid: w.pid.unwrap_or(0),
+            };
+            let disp = platform.resolve_display_for_target(Some(&ext));
+            let bounds = native_cg::find_window_bounds_cg(ext.pid, &ext.app_name);
+            println!(
+                "  - app={} pid={:?} disp={} bounds={:?} title_len={}",
+                w.app_name,
+                w.pid,
+                disp,
+                bounds,
+                w.window_title.chars().count()
+            );
+        }
+
+        if let Some(chrome) = wins
+            .iter()
+            .find(|w| w.app_name.to_lowercase().contains("chrome"))
+        {
+            let target = ExternalWindowRef {
+                app_id: chrome.app_id.clone(),
+                app_name: chrome.app_name.clone(),
+                window_title: chrome.window_title.clone(),
+                pid: chrome.pid.unwrap_or(0),
+            };
+            let chrome_disp = platform.resolve_display_for_target(Some(&target));
+            println!("CHROME TARGET DISPLAY: {chrome_disp}");
+
+            // Also verify Chinese alias resolution ("谷歌浏览器" -> Google Chrome) with pid=0
+            let zh_alias_target = ExternalWindowRef {
+                app_id: String::new(),
+                app_name: "谷歌浏览器".into(),
+                window_title: String::new(),
+                pid: 0,
+            };
+            match platform.get_window_ui_tree(&zh_alias_target, 16) {
+                Ok(tree) => {
+                    let web_node_count = tree
+                        .nodes
+                        .iter()
+                        .filter(|n| {
+                            matches!(
+                                n.role.as_str(),
+                                "AXLink" | "AXButton" | "AXTextField" | "AXSearchField"
+                            )
+                        })
+                        .count();
+                    let has_title = tree.web_text_excerpt.contains("Page Title:");
+                    let has_url = tree.web_text_excerpt.contains("Page URL:");
+                    println!(
+                        "CHROME UI TREE (via zh alias 谷歌浏览器): display_id={} nodes={} interactive={} web_text_chars={} has_title={} has_url={}",
+                        tree.display_id,
+                        tree.nodes.len(),
+                        web_node_count,
+                        tree.web_text_excerpt.chars().count(),
+                        has_title,
+                        has_url
+                    );
+                    assert_eq!(tree.display_id, chrome_disp);
+                    assert!(!tree.nodes.is_empty());
+                }
+                Err(e) => panic!("CHROME UI TREE (zh alias) ERR: {e}"),
+            }
+
+            match platform.ocr_display_screen("zh-Hans", Some(&chrome_disp)) {
+                Ok(ocr) => {
+                    println!(
+                        "CHROME DISPLAY OCR: display_id={} blocks={} latency={}ms",
+                        ocr.display_id,
+                        ocr.blocks.len(),
+                        ocr.latency_ms
+                    );
+                }
+                Err(e) => println!("CHROME DISPLAY OCR ERR: {e}"),
+            }
+
+            match platform.capture_display_screen(1024, Some(&chrome_disp)) {
+                Ok(cap) => {
+                    println!(
+                        "CHROME DISPLAY SCREENSHOT: display_id={} {}x{} base64_len={}",
+                        cap.display_id,
+                        cap.width,
+                        cap.height,
+                        cap.base64_data.len()
+                    );
+                }
+                Err(e) => println!("CHROME DISPLAY SCREENSHOT ERR: {e}"),
+            }
+        } else {
+            println!("No visible Google Chrome window found in CGWindowList.");
+        }
     }
 }
