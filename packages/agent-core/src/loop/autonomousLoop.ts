@@ -937,15 +937,15 @@ export function inferDefaultStagePresentation(
 
   if (isQuestion) {
     return {
-      style: hasRichStructure || trimmed.length > 96 ? "editorial" : "canvas_text",
+      style: "editorial",
       tone: "aurora",
-      fontScale: trimmed.length <= 72 ? "xl" : "md",
-      position: "center",
+      fontScale: trimmed.length <= 72 ? "lg" : "md",
+      position: "bottom",
       align: hasRichStructure ? "left" : "center",
       content: trimmed,
       durationMs: 0,
       autoDismiss: false,
-      backdropDim: hasRichStructure ? 0 : 0.14,
+      backdropDim: 0,
     };
   }
 

@@ -102,6 +102,8 @@ fn dispatch_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>, event: Ac
         let _ = win.set_ignore_cursor_events(true);
         let _ = win.set_visible_on_all_workspaces(true);
         let _ = win.show();
+        // Re-assert click-through AFTER show() on macOS AppKit so NSWindow never intercepts clicks
+        let _ = win.set_ignore_cursor_events(true);
         let _ = win.emit("mingor://action-overlay", &evt_for_main);
     });
 
@@ -167,12 +169,19 @@ fn default_stage_pos() -> String {
     "center".into()
 }
 
-fn show_ambient_stage_window(app: &AppHandle, placement: AmbientStagePlacement) {
+fn show_ambient_stage_window(
+    app: &AppHandle,
+    placement: AmbientStagePlacement,
+    only_if_visible: bool,
+) {
     let app_main = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(win) = app_main.get_webview_window("ambient-stage") else {
             return;
         };
+        if only_if_visible && !win.is_visible().unwrap_or(false) {
+            return;
+        }
         let scale = win.scale_factor().unwrap_or(1.0);
         let (mon_x, mon_y, mon_w, mon_h) = if let Ok(Some(mon)) = win.primary_monitor() {
             let p = mon.position();
@@ -188,6 +197,14 @@ fn show_ambient_stage_window(app: &AppHandle, placement: AmbientStagePlacement) 
         };
 
         let is_full_canvas = placement.position == "full_canvas";
+        // Hard safety invariant: a full-screen transparent overlay MUST ALWAYS be
+        // 100% click-through so it can NEVER lock the user out of desktop buttons.
+        let effective_click_through = if is_full_canvas {
+            true
+        } else {
+            placement.click_through
+        };
+
         let (stage_w, stage_h, target_x, target_y) = if is_full_canvas {
             (mon_w, mon_h, mon_x, mon_y)
         } else {
@@ -196,11 +213,11 @@ fn show_ambient_stage_window(app: &AppHandle, placement: AmbientStagePlacement) 
             let w = placement
                 .width_px
                 .unwrap_or(AMBIENT_STAGE_DEFAULT_W)
-                .clamp(240.0, max_w);
+                .clamp(220.0, max_w);
             let h = placement
                 .height_px
                 .unwrap_or(AMBIENT_STAGE_DEFAULT_H)
-                .clamp(68.0, max_h);
+                .clamp(56.0, max_h);
             let pad_x = 44.0;
             let pad_top = 56.0;
             let pad_bottom = 52.0;
@@ -225,13 +242,17 @@ fn show_ambient_stage_window(app: &AppHandle, placement: AmbientStagePlacement) 
         };
 
         let _ = win.set_shadow(false);
-        let _ = win.set_ignore_cursor_events(placement.click_through);
-        let _ = win.set_focusable(!placement.click_through);
+        let _ = win.set_ignore_cursor_events(effective_click_through);
+        let _ = win.set_focusable(!effective_click_through);
         let _ = win.set_size(Size::Logical(LogicalSize::new(stage_w, stage_h)));
         let _ = win.set_position(Position::Logical(LogicalPosition::new(target_x, target_y)));
         let _ = win.set_visible_on_all_workspaces(true);
-        let _ = win.show();
-        if placement.focus && !placement.click_through {
+        if !only_if_visible {
+            let _ = win.show();
+        }
+        // Re-assert cursor pass-through after show/resize on macOS
+        let _ = win.set_ignore_cursor_events(effective_click_through);
+        if !only_if_visible && placement.focus && !effective_click_through {
             let _ = win.set_focus();
         }
     });
@@ -241,6 +262,8 @@ fn hide_ambient_stage_window(app: &AppHandle) {
     let app_main = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = app_main.get_webview_window("ambient-stage") {
+            let _ = win.set_ignore_cursor_events(true);
+            let _ = win.set_focusable(false);
             let _ = win.hide();
         }
     });
@@ -861,7 +884,13 @@ fn trigger_voice_from_ui(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn show_ambient_stage(app: AppHandle, placement: AmbientStagePlacement) -> Result<(), String> {
-    show_ambient_stage_window(&app, placement);
+    show_ambient_stage_window(&app, placement, false);
+    Ok(())
+}
+
+#[tauri::command]
+fn resize_ambient_stage(app: AppHandle, placement: AmbientStagePlacement) -> Result<(), String> {
+    show_ambient_stage_window(&app, placement, true);
     Ok(())
 }
 
@@ -1616,6 +1645,7 @@ fn handle_stream_side_effects(
                         focus: true,
                         click_through: false,
                     },
+                    false,
                 );
             }
         }
@@ -1626,6 +1656,10 @@ fn handle_stream_side_effects(
         "stage_present" => {
             if use_ambient_canvas {
                 let pres = json_val.get("presentation");
+                let style = pres
+                    .and_then(|p| p.get("style"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("canvas_text");
                 let pos = pres
                     .and_then(|p| p.get("position"))
                     .and_then(|v| v.as_str())
@@ -1636,7 +1670,7 @@ fn handle_stream_side_effects(
                 let max_w = pres
                     .and_then(|p| p.get("maxWidthPx"))
                     .and_then(|v| v.as_f64())
-                    .map(|w| w + 48.0);
+                    .map(|w| w + 24.0);
                 let backdrop_dim = pres
                     .and_then(|p| p.get("backdropDim"))
                     .and_then(|v| v.as_f64())
@@ -1646,17 +1680,23 @@ fn handle_stream_side_effects(
                 } else {
                     pos
                 };
+                // Pure floating typography / pills / full-canvas overlays are ALWAYS 100%
+                // click-through so they NEVER block desktop buttons underneath. Only compact
+                // editorial reading sheets capture pointer hover/clicks strictly within bounds.
+                let click_through = effective_pos == "full_canvas"
+                    || matches!(style, "pill" | "canvas_text" | "subtitle" | "toast");
                 show_ambient_stage_window(
                     app,
                     AmbientStagePlacement {
                         position: effective_pos,
                         nx,
                         ny,
-                        width_px: max_w.or(Some(780.0)),
-                        height_px: Some(240.0),
+                        width_px: max_w.or(Some(if style == "pill" { 560.0 } else { 740.0 })),
+                        height_px: Some(if style == "pill" { 84.0 } else { 220.0 }),
                         focus: false,
-                        click_through: false,
+                        click_through,
                     },
+                    false,
                 );
             }
         }
@@ -1668,11 +1708,12 @@ fn handle_stream_side_effects(
                         position: "top".into(),
                         nx: None,
                         ny: None,
-                        width_px: Some(640.0),
-                        height_px: Some(180.0),
+                        width_px: Some(620.0),
+                        height_px: Some(170.0),
                         focus: false,
                         click_through: false,
                     },
+                    false,
                 );
             }
         }
@@ -2217,6 +2258,8 @@ pub fn run() {
             }
 
             if let Some(stage) = app.get_webview_window("ambient-stage") {
+                let _ = stage.set_ignore_cursor_events(true);
+                let _ = stage.set_focusable(false);
                 let _ = stage.set_visible_on_all_workspaces(true);
                 let _ = stage.hide();
             }
@@ -2294,6 +2337,7 @@ pub fn run() {
             save_config,
             preview_action_overlay,
             show_ambient_stage,
+            resize_ambient_stage,
             hide_ambient_stage,
             emit_ambient_voice_subtitle,
             sync_orb_window_layout,

@@ -2556,6 +2556,14 @@ pre,
   align-items: flex-end;
 }
 
+/* In real Tauri non-fullscreen windows, Rust already positions the window on screen:
+   collapse outer padding to near-zero so invisible margins never steal desktop clicks. */
+.spatial-stage-root.tauri-compact-host {
+  padding: 6px 8px !important;
+  justify-content: center;
+  align-items: center;
+}
+
 .spatial-stage-root.fading-out {
   opacity: 0;
   transform: translateY(8px);
@@ -2589,6 +2597,10 @@ pre,
   flex-direction: column;
   gap: 8px;
   padding-top: 32px;
+}
+
+.spatial-output-wrap.passive-pass-through {
+  padding-top: 0;
 }
 
 .spatial-output-wrap.align-center {

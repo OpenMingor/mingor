@@ -150,6 +150,13 @@ export async function showAmbientStage(
   await invoke("show_ambient_stage", { placement });
 }
 
+export async function resizeAmbientStage(
+  placement: AmbientStagePlacement,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("resize_ambient_stage", { placement });
+}
+
 export async function hideAmbientStage(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("hide_ambient_stage");

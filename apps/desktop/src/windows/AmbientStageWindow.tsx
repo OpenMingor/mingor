@@ -25,6 +25,7 @@ import {
   listenHudNotice,
   loadAppConfig,
   openSettingsTab,
+  resizeAmbientStage,
   resolveToolApproval,
   showAmbientStage,
   submitUserTurn,
@@ -285,10 +286,10 @@ export function AmbientStageWindow(): React.ReactElement {
           setRemainingMs(4200);
           void showAmbientStage({
             position: "top",
-            widthPx: 620,
-            heightPx: 96,
+            widthPx: 560,
+            heightPx: 84,
             focus: false,
-            clickThrough: false,
+            clickThrough: true,
           });
         }),
       ),
@@ -364,25 +365,40 @@ export function AmbientStageWindow(): React.ReactElement {
             setIsErrorStage(false);
             setReplyOpen(false);
             setTraceOpen(false);
-            setPinned(
-              !evt.presentation.autoDismiss || evt.presentation.durationMs === 0,
-            );
-            setPresentation(evt.presentation);
-            setRemainingMs(
-              evt.presentation.autoDismiss ? evt.presentation.durationMs : 0,
-            );
             const effectivePos: AmbientHudPosition =
               (evt.presentation.backdropDim ?? 0) > 0.01
                 ? "full_canvas"
                 : (evt.presentation.position ?? "center");
+            const vs = normalizeVisualStyle(evt.presentation.style);
+            const clickThrough =
+              effectivePos === "full_canvas" ||
+              vs === "pill" ||
+              vs === "canvas_text" ||
+              vs === "toast";
+            // Click-through overlays cannot be manually clicked to close, so always
+            // guarantee a bounded auto-dismiss duration so they never linger forever.
+            const safeDuration = clickThrough
+              ? evt.presentation.durationMs > 0
+                ? evt.presentation.durationMs
+                : Math.min(18_000, Math.max(6500, evt.presentation.content.length * 48))
+              : evt.presentation.durationMs;
+            const safeAutoDismiss = clickThrough ? true : evt.presentation.autoDismiss;
+            const normalizedPres: AmbientStageDirective = {
+              ...evt.presentation,
+              autoDismiss: safeAutoDismiss,
+              durationMs: safeAutoDismiss ? safeDuration : 0,
+            };
+            setPinned(!safeAutoDismiss || safeDuration === 0);
+            setPresentation(normalizedPres);
+            setRemainingMs(safeAutoDismiss ? safeDuration : 0);
             void showAmbientStage({
               position: effectivePos,
               nx: evt.presentation.nx,
               ny: evt.presentation.ny,
-              widthPx: (evt.presentation.maxWidthPx ?? 760) + 56,
-              heightPx: 240,
+              widthPx: (evt.presentation.maxWidthPx ?? (vs === "pill" ? 560 : 720)) + 20,
+              heightPx: vs === "pill" ? 84 : 220,
               focus: false,
-              clickThrough: false,
+              clickThrough,
             });
           } else if (evt.type === "delta") {
             if (activeTurnIdRef.current && evt.turnId !== activeTurnIdRef.current) {
@@ -415,10 +431,10 @@ export function AmbientStageWindow(): React.ReactElement {
                 setRemainingMs(dur);
                 void showAmbientStage({
                   position: isShort ? "top" : "center",
-                  widthPx: isShort ? 600 : 820,
-                  heightPx: isShort ? 100 : 240,
+                  widthPx: isShort ? 560 : 760,
+                  heightPx: isShort ? 84 : 220,
                   focus: false,
-                  clickThrough: false,
+                  clickThrough: true,
                 });
               }
             }
@@ -518,16 +534,35 @@ export function AmbientStageWindow(): React.ReactElement {
       ? "full_canvas"
       : (presentation?.position ?? "center");
 
-  // Fit the frameless Tauri window tightly around the actual content (unless full_canvas)
+  const visualStyle = presentation
+    ? normalizeVisualStyle(presentation.style)
+    : "editorial";
+
+  const isClickThroughMode =
+    !pendingApproval &&
+    (effectivePosition === "full_canvas" ||
+      visualStyle === "pill" ||
+      visualStyle === "canvas_text" ||
+      visualStyle === "toast");
+
+  // Hard safety net: whenever nothing is rendered in Tauri, guarantee the window stays hidden & click-through
+  useEffect(() => {
+    if (isTauriRuntime() && !pendingApproval && !presentation) {
+      void hideAmbientStage();
+    }
+  }, [pendingApproval, presentation]);
+
+  // Fit the frameless Tauri window tightly around the actual content (ONLY when already visible —
+  // never calls `showAmbientStage`, completely eliminating any hide/resize resurrection race!)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const el = contentMeasureRef.current;
-    if (!el || (!pendingApproval && !presentation)) return;
+    if (!el || fadingOut || (!pendingApproval && !presentation)) return;
     if (effectivePosition === "full_canvas") {
-      void showAmbientStage({
+      void resizeAmbientStage({
         position: "full_canvas",
-        focus: Boolean(pendingApproval),
-        clickThrough: false,
+        focus: false,
+        clickThrough: true,
       });
       return;
     }
@@ -538,9 +573,11 @@ export function AmbientStageWindow(): React.ReactElement {
     const syncBounds = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width <= 4 || rect.height <= 4) return;
-      const desiredW = Math.max(260, Math.min(1260, Math.ceil(rect.width) + 56));
-      const desiredH = Math.max(76, Math.min(720, Math.ceil(rect.height) + 64));
-      const key = `${effectivePosition}:${presentation?.nx ?? ""}:${presentation?.ny ?? ""}:${pendingApproval ? 1 : 0}`;
+      const padW = isClickThroughMode ? 24 : 28;
+      const padH = isClickThroughMode ? 20 : 28;
+      const desiredW = Math.max(220, Math.min(1240, Math.ceil(rect.width) + padW));
+      const desiredH = Math.max(58, Math.min(680, Math.ceil(rect.height) + padH));
+      const key = `${effectivePosition}:${presentation?.nx ?? ""}:${presentation?.ny ?? ""}:${isClickThroughMode ? 1 : 0}`;
       if (
         Math.abs(desiredW - lastW) < 6 &&
         Math.abs(desiredH - lastH) < 6 &&
@@ -551,14 +588,14 @@ export function AmbientStageWindow(): React.ReactElement {
       lastW = desiredW;
       lastH = desiredH;
       lastKey = key;
-      void showAmbientStage({
+      void resizeAmbientStage({
         position: effectivePosition,
         nx: presentation?.nx,
         ny: presentation?.ny,
         widthPx: desiredW,
         heightPx: desiredH,
-        focus: Boolean(pendingApproval),
-        clickThrough: false,
+        focus: false,
+        clickThrough: isClickThroughMode,
       });
     };
     const ro = new ResizeObserver(() => {
@@ -573,6 +610,8 @@ export function AmbientStageWindow(): React.ReactElement {
     };
   }, [
     effectivePosition,
+    isClickThroughMode,
+    fadingOut,
     pendingApproval,
     presentation,
     traceOpen,
@@ -614,10 +653,8 @@ export function AmbientStageWindow(): React.ReactElement {
     return <div className="spatial-stage-root empty" />;
   }
 
-  const visualStyle = presentation
-    ? normalizeVisualStyle(presentation.style)
-    : "editorial";
   const revealChrome = hovered || replyOpen || inputFocused || traceOpen || isErrorStage;
+  const compactTauriHost = isTauriRuntime() && effectivePosition !== "full_canvas";
 
   const customAnchorStyle: React.CSSProperties =
     effectivePosition === "custom" && !isTauriRuntime()
@@ -638,6 +675,7 @@ export function AmbientStageWindow(): React.ReactElement {
       className={[
         "spatial-stage-root",
         `pos-${effectivePosition}`,
+        compactTauriHost ? "tauri-compact-host" : "",
         fadingOut ? "fading-out" : "",
       ]
         .filter(Boolean)
@@ -726,7 +764,10 @@ export function AmbientStageWindow(): React.ReactElement {
               `visual-${visualStyle}`,
               `scale-${presentation.fontScale}`,
               `align-${presentation.align ?? "center"}`,
-            ].join(" ")}
+              isClickThroughMode ? "passive-pass-through" : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
           >
             {/* Hover-Only Edge Floating Micro Toolbar */}
             <div
