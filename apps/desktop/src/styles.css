@@ -2498,3 +2498,505 @@ pre,
   border-color: rgba(245, 158, 11, 0.34);
   color: #fde68a;
 }
+
+/* ============================================================================
+   Jarvis Ambient Stage Canvas (Frameless Transparent, Zero Fog / Zero Shadow)
+   ============================================================================ */
+
+.ambient-stage-root {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 12px 18px 14px;
+  background: transparent;
+  overflow: hidden;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.ambient-stage-root.fading-out {
+  opacity: 0;
+  transform: translateY(10px);
+}
+
+.ambient-stage-root.empty {
+  pointer-events: none;
+}
+
+/* Live Continuous Narration & Voice Subtitle Pill */
+.ambient-narration-pill {
+  max-width: 680px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: rgba(9, 13, 21, 0.92);
+  border: 1px solid color-mix(in srgb, var(--stage-accent, #38bdf8) 42%, rgba(148, 163, 184, 0.22));
+  color: #f1f5f9;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.ambient-narration-pill.voice {
+  border-color: rgba(56, 189, 248, 0.56);
+}
+
+.ambient-pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--stage-accent, #38bdf8);
+  flex-shrink: 0;
+  animation: stagePulse 1.4s ease-in-out infinite;
+}
+
+@keyframes stagePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.78); }
+}
+
+.ambient-narration-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 520px;
+}
+
+.ambient-pill-trace-btn {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(20, 27, 40, 0.9);
+  color: #94a3b8;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+/* Main Agent-Controlled Spatial Presentation Surface */
+.ambient-stage-surface {
+  width: 100%;
+  max-width: 736px;
+  max-height: 412px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: rgba(10, 14, 22, 0.94);
+  border: 1px solid color-mix(in srgb, var(--stage-accent, #38bdf8) 32%, rgba(148, 163, 184, 0.2));
+  color: #f1f5f9;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Cinematic Subtitle Mode: spacious high-contrast typography without heavy chrome */
+.ambient-stage-surface.style-subtitle {
+  background: rgba(8, 12, 19, 0.88);
+  border-radius: 20px;
+  border-color: color-mix(in srgb, var(--stage-accent, #38bdf8) 36%, rgba(148, 163, 184, 0.16));
+}
+
+.ambient-stage-surface.style-subtitle .ambient-stage-body {
+  text-align: center;
+  padding: 14px 26px 12px;
+}
+
+/* Editorial Mode: deep obsidian reading surface with crisp accent top hairline */
+.ambient-stage-surface.style-editorial {
+  border-top: 2px solid var(--stage-accent, #38bdf8);
+}
+
+/* Spotlight Mode: vivid tinted accent bar for callouts & follow-up questions */
+.ambient-stage-surface.style-spotlight {
+  border-top: 2.5px solid var(--stage-accent, #38bdf8);
+  background: rgba(11, 16, 26, 0.95);
+}
+
+/* Toast Mode: compact crisp bottom alert */
+.ambient-stage-surface.style-toast {
+  max-width: 520px;
+  border-radius: 14px;
+}
+
+.ambient-stage-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px 7px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.ambient-stage-meta-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ambient-stage-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--stage-accent, #38bdf8);
+  flex-shrink: 0;
+}
+
+.ambient-stage-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ambient-stage-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ambient-trace-chip {
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(18, 25, 38, 0.9);
+  color: #94a3b8;
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ambient-trace-chip:hover {
+  color: #e2e8f0;
+  border-color: rgba(148, 163, 184, 0.36);
+}
+
+.ambient-stage-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ambient-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.ambient-icon-btn:hover {
+  color: #f8fafc;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.ambient-icon-btn.active {
+  color: var(--stage-accent, #38bdf8);
+  border-color: color-mix(in srgb, var(--stage-accent, #38bdf8) 45%, transparent);
+  background: color-mix(in srgb, var(--stage-accent, #38bdf8) 12%, transparent);
+}
+
+.ambient-trace-drawer {
+  padding: 8px 14px;
+  max-height: 108px;
+  overflow-y: auto;
+  background: rgba(6, 9, 15, 0.9);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ambient-trace-line {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ambient-stage-body {
+  padding: 13px 18px 11px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  color: #f1f5f9;
+}
+
+/* Typography scales autonomously controlled by Agent */
+.ambient-stage-surface.scale-sm .ambient-stage-body { font-size: 13px; line-height: 1.58; }
+.ambient-stage-surface.scale-md .ambient-stage-body { font-size: 15px; line-height: 1.65; }
+.ambient-stage-surface.scale-lg .ambient-stage-body { font-size: 19px; line-height: 1.5; font-weight: 500; }
+.ambient-stage-surface.scale-xl .ambient-stage-body { font-size: 24px; line-height: 1.4; font-weight: 600; }
+
+/* Zero-dependency Markdown styles inside Ambient Stage */
+.md-root { display: flex; flex-direction: column; gap: 7px; }
+.md-para { margin: 0; }
+.md-strong { color: #ffffff; font-weight: 650; }
+.md-em { font-style: italic; color: #cbd5e1; }
+.md-link {
+  color: var(--stage-accent, #38bdf8);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.md-heading { font-weight: 650; color: #ffffff; margin-top: 2px; }
+.md-h1 { font-size: 1.24em; }
+.md-h2 { font-size: 1.12em; }
+.md-h3, .md-h4 { font-size: 1.03em; color: #e2e8f0; }
+.md-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.md-blockquote {
+  margin: 0;
+  padding: 4px 12px;
+  border-left: 2.5px solid var(--stage-accent, #38bdf8);
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.06);
+  border-radius: 0 6px 6px 0;
+}
+.md-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #bae6fd;
+}
+.md-code-block {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(6, 9, 15, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: #e2e8f0;
+  overflow-x: auto;
+  position: relative;
+}
+.md-code-lang {
+  display: block;
+  font-size: 10px;
+  text-transform: uppercase;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+
+.ambient-error-cta {
+  padding: 0 18px 8px;
+}
+
+.ambient-cta-btn {
+  border: 1px solid rgba(251, 113, 133, 0.42);
+  background: rgba(136, 19, 55, 0.32);
+  color: #fecdd3;
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ambient-followup-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.ambient-followup-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(16, 22, 34, 0.9);
+  color: #f8fafc;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.ambient-followup-input:focus {
+  border-color: color-mix(in srgb, var(--stage-accent, #38bdf8) 60%, transparent);
+}
+
+.ambient-followup-input::placeholder {
+  color: #64748b;
+}
+
+.ambient-mic-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(18, 25, 38, 0.92);
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ambient-mic-btn:hover {
+  border-color: var(--stage-accent, #38bdf8);
+  color: var(--stage-accent, #38bdf8);
+}
+
+/* Auto-dismiss subtle progress hairline */
+.ambient-countdown-track {
+  height: 2.5px;
+  width: 100%;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.ambient-countdown-fill {
+  height: 100%;
+  background: var(--stage-accent, #38bdf8);
+  transition: width 0.06s linear;
+}
+
+.ambient-countdown-fill.paused {
+  opacity: 0.45;
+}
+
+/* Irreversible External Action Hard Confirmation Card */
+.ambient-approval-card {
+  width: 100%;
+  max-width: 660px;
+  border-radius: 16px;
+  padding: 16px 18px;
+  background: rgba(14, 17, 26, 0.96);
+  border: 1.5px solid rgba(245, 158, 11, 0.55);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ambient-approval-card.hard-confirm {
+  border-color: rgba(251, 113, 133, 0.72);
+}
+
+.ambient-approval-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ambient-approval-badge {
+  font-size: 12px;
+  font-weight: 650;
+  color: #fde68a;
+}
+
+.ambient-approval-card.hard-confirm .ambient-approval-badge {
+  color: #fda4af;
+}
+
+.ambient-approval-tool {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+}
+
+.ambient-approval-summary {
+  margin: 0;
+  font-size: 13.5px;
+  color: #e2e8f0;
+  line-height: 1.5;
+}
+
+.ambient-approval-params {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 140px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(7, 10, 17, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.ambient-approval-param-row {
+  display: grid;
+  grid-template-columns: 112px 1fr;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.ambient-param-key {
+  color: #94a3b8;
+  word-break: break-all;
+}
+
+.ambient-param-val {
+  color: #f8fafc;
+  word-break: break-word;
+}
+
+.ambient-approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.ambient-btn-deny {
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(24, 31, 46, 0.92);
+  color: #cbd5e1;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.ambient-btn-deny:hover {
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+
+.ambient-btn-allow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 16px;
+  border-radius: 9px;
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.24);
+  color: #d1fae5;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ambient-btn-allow:hover {
+  background: rgba(16, 185, 129, 0.36);
+}

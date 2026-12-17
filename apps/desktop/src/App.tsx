@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { isTauriRuntime } from "./bridge";
 import { ActionOverlayWindow } from "./windows/ActionOverlayWindow";
+import { AmbientStageWindow } from "./windows/AmbientStageWindow";
 import { CommandBarWindow } from "./windows/CommandBarWindow";
 import { OrbWindow } from "./windows/OrbWindow";
 import { PipStageWindow } from "./windows/PipStageWindow";
@@ -11,7 +12,8 @@ type WindowMode =
   | "command-bar"
   | "pip-stage"
   | "settings"
-  | "action-overlay";
+  | "action-overlay"
+  | "ambient-stage";
 
 function resolveInitialWindow(): WindowMode {
   const params = new URLSearchParams(window.location.search);
@@ -21,6 +23,7 @@ function resolveInitialWindow(): WindowMode {
     w === "settings" ||
     w === "pip-stage" ||
     w === "action-overlay" ||
+    w === "ambient-stage" ||
     w === "orb"
   ) {
     return w;
@@ -40,6 +43,7 @@ export function App(): React.ReactElement {
           {(
             [
               "orb",
+              "ambient-stage",
               "command-bar",
               "pip-stage",
               "settings",
@@ -59,6 +63,7 @@ export function App(): React.ReactElement {
       )}
 
       {windowMode === "orb" && <OrbWindow />}
+      {windowMode === "ambient-stage" && <AmbientStageWindow />}
       {windowMode === "command-bar" && <CommandBarWindow />}
       {windowMode === "pip-stage" && <PipStageWindow />}
       {windowMode === "settings" && <SettingsWindow />}

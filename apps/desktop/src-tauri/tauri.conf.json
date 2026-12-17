@@ -86,6 +86,21 @@
         "focus": false,
         "visible": false,
         "skipTaskbar": true
+      },
+      {
+        "label": "ambient-stage",
+        "title": "Mingor Ambient Stage",
+        "url": "index.html?window=ambient-stage",
+        "width": 780,
+        "height": 440,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "shadow": false,
+        "focus": false,
+        "visible": false,
+        "skipTaskbar": true
       }
     ],
     "security": {

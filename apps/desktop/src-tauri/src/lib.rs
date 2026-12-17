@@ -145,6 +145,57 @@ fn hide_action_overlay(app: &AppHandle, hide_gen: &Arc<AtomicU64>) {
     });
 }
 
+const AMBIENT_STAGE_W: f64 = 780.0;
+const AMBIENT_STAGE_H: f64 = 440.0;
+
+fn show_ambient_stage_window(app: &AppHandle, position: &str, focus: bool) {
+    let pos_owned = position.to_string();
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(win) = app_main.get_webview_window("ambient-stage") else {
+            return;
+        };
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let (mon_x, mon_y, mon_w, mon_h) = if let Ok(Some(mon)) = win.primary_monitor() {
+            let p = mon.position();
+            let s = mon.size();
+            (
+                p.x as f64 / scale,
+                p.y as f64 / scale,
+                s.width as f64 / scale,
+                s.height as f64 / scale,
+            )
+        } else {
+            (0.0, 0.0, 1440.0, 900.0)
+        };
+        let stage_w = AMBIENT_STAGE_W.min((mon_w - 48.0).max(520.0));
+        let stage_h = AMBIENT_STAGE_H.min((mon_h - 96.0).max(320.0));
+        let target_x = mon_x + ((mon_w - stage_w) / 2.0).max(16.0);
+        let target_y = match pos_owned.as_str() {
+            "top" => mon_y + 56.0,
+            "center" => mon_y + ((mon_h - stage_h) / 2.0).max(48.0),
+            _ => mon_y + (mon_h - stage_h - 48.0).max(48.0),
+        };
+        let _ = win.set_shadow(false);
+        let _ = win.set_size(Size::Logical(LogicalSize::new(stage_w, stage_h)));
+        let _ = win.set_position(Position::Logical(LogicalPosition::new(target_x, target_y)));
+        let _ = win.set_visible_on_all_workspaces(true);
+        let _ = win.show();
+        if focus {
+            let _ = win.set_focus();
+        }
+    });
+}
+
+fn hide_ambient_stage_window(app: &AppHandle) {
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_main.get_webview_window("ambient-stage") {
+            let _ = win.hide();
+        }
+    });
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeBootstrapInfo {
@@ -759,6 +810,48 @@ fn trigger_voice_from_ui(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn show_ambient_stage(
+    app: AppHandle,
+    position: Option<String>,
+    focus: Option<bool>,
+) -> Result<(), String> {
+    show_ambient_stage_window(
+        &app,
+        position.as_deref().unwrap_or("bottom"),
+        focus.unwrap_or(false),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_ambient_stage(app: AppHandle) -> Result<(), String> {
+    hide_ambient_stage_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn emit_ambient_voice_subtitle(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+    text: String,
+    active: bool,
+) -> Result<(), String> {
+    let use_canvas = state
+        .config
+        .read()
+        .map(|c| c.hud_display_mode == "ambient_canvas")
+        .unwrap_or(true);
+    if use_canvas && active && !text.trim().is_empty() {
+        show_ambient_stage_window(&app, "bottom", false);
+    }
+    let _ = app.emit(
+        "mingor://ambient-voice-subtitle",
+        serde_json::json!({ "text": text, "active": active }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
 async fn trigger_emergency_stop(
     app: AppHandle,
     state: State<'_, AppRuntimeState>,
@@ -766,6 +859,7 @@ async fn trigger_emergency_stop(
     state.kill_switch.trigger_emergency_stop();
     state.takeover.reset();
     hide_action_overlay(&app, &state.overlay_hide_gen);
+    hide_ambient_stage_window(&app);
     state.sidecar.emergency_stop().await;
     let _ = app.emit("mingor://orb-state", "idle");
     let _ = app.emit(
@@ -1466,10 +1560,42 @@ fn handle_stream_side_effects(
     json_val: &serde_json::Value,
     assistant_acc: &mut String,
 ) {
+    let use_ambient_canvas = state
+        .config
+        .read()
+        .map(|c| c.hud_display_mode == "ambient_canvas")
+        .unwrap_or(true);
     let evt_type = json_val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match evt_type {
         "approval_required" => {
             let _ = app.emit("mingor://orb-state", "waiting_approval");
+            let hard_confirm = json_val
+                .get("hardConfirm")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if use_ambient_canvas || hard_confirm {
+                show_ambient_stage_window(app, "center", true);
+            }
+        }
+        "stage_narration" => {
+            if use_ambient_canvas {
+                show_ambient_stage_window(app, "bottom", false);
+            }
+        }
+        "stage_present" => {
+            if use_ambient_canvas {
+                let pos = json_val
+                    .get("presentation")
+                    .and_then(|p| p.get("position"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("bottom");
+                show_ambient_stage_window(app, pos, false);
+            }
+        }
+        "error" => {
+            if use_ambient_canvas {
+                show_ambient_stage_window(app, "bottom", false);
+            }
         }
         "tool_call" => {
             let _ = app.emit("mingor://orb-state", "acting");
@@ -1965,6 +2091,7 @@ pub fn run() {
                     || label == "command-bar"
                     || label == "pip-stage"
                     || label == "action-overlay"
+                    || label == "ambient-stage"
                 {
                     api.prevent_close();
                     let _ = window.hide();
@@ -1994,10 +2121,21 @@ pub fn run() {
             }
 
             // Ensure every transparent frameless window has zero native OS shadow backing
-            for label in ["orb", "command-bar", "pip-stage", "action-overlay"] {
+            for label in [
+                "orb",
+                "command-bar",
+                "pip-stage",
+                "action-overlay",
+                "ambient-stage",
+            ] {
                 if let Some(w) = app.get_webview_window(label) {
                     let _ = w.set_shadow(false);
                 }
+            }
+
+            if let Some(stage) = app.get_webview_window("ambient-stage") {
+                let _ = stage.set_visible_on_all_workspaces(true);
+                let _ = stage.hide();
             }
 
             // Harden fullscreen action-overlay window: strictly click-through & non-focusable
@@ -2053,6 +2191,7 @@ pub fn run() {
                         was_locked = is_locked;
                         if is_locked {
                             hide_action_overlay(&app_handle, &state.overlay_hide_gen);
+                            hide_ambient_stage_window(&app_handle);
                         }
                         let _ = app_handle.emit(
                             "mingor://orb-state",
@@ -2071,6 +2210,9 @@ pub fn run() {
             load_config,
             save_config,
             preview_action_overlay,
+            show_ambient_stage,
+            hide_ambient_stage,
+            emit_ambient_voice_subtitle,
             sync_orb_window_layout,
             open_window,
             open_settings_tab,

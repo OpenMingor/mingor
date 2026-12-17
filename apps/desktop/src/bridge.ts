@@ -111,17 +111,48 @@ export async function listenOrbMoved(
 }
 
 export async function openDesktopWindow(
-  label: "orb" | "command-bar" | "pip-stage" | "settings",
+  label: "orb" | "command-bar" | "pip-stage" | "settings" | "ambient-stage",
 ): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_window", { label });
 }
 
 export async function hideDesktopWindow(
-  label: "orb" | "command-bar" | "pip-stage" | "settings",
+  label: "orb" | "command-bar" | "pip-stage" | "settings" | "ambient-stage",
 ): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("hide_window", { label });
+}
+
+export async function showAmbientStage(
+  position: "bottom" | "center" | "top" = "bottom",
+  focus = false,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("show_ambient_stage", { position, focus });
+}
+
+export async function hideAmbientStage(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("hide_ambient_stage");
+}
+
+export async function emitAmbientVoiceSubtitle(
+  text: string,
+  active: boolean,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("emit_ambient_voice_subtitle", { text, active });
+}
+
+export async function listenAmbientVoiceSubtitle(
+  cb: (payload: { text: string; active: boolean }) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<{ text: string; active: boolean }>(
+    "mingor://ambient-voice-subtitle",
+    (e) => cb(e.payload),
+  );
 }
 
 export async function toggleCommandBar(): Promise<boolean> {

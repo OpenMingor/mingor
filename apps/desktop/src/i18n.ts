@@ -112,6 +112,10 @@ export interface UiMessages {
     smartFollow: string;
     voiceFirst: string;
     silentHud: string;
+    hudDisplayMode: string;
+    hudAmbientCanvas: string;
+    hudCompactBubble: string;
+    ambientSpeakByDefault: string;
     idleSleep: string;
     bargeIn: string;
     previewSpeak: string;
@@ -126,6 +130,11 @@ export interface UiMessages {
     sttKeyPlaceholder: string;
     ttsKeyConfigured: string;
     ttsKeyPlaceholder: string;
+  };
+  stage: {
+    hardConfirmTitle: string;
+    pinHint: string;
+    followUpPlaceholder: string;
   };
   mcp: {
     title: string;
@@ -373,6 +382,10 @@ const ZH_CN: UiMessages = {
     smartFollow: "智能跟随",
     voiceFirst: "语音优先",
     silentHud: "纯浮窗静音",
+    hudDisplayMode: "呈现形态",
+    hudAmbientCanvas: "全屏空间画布",
+    hudCompactBubble: "灵体紧凑气泡",
+    ambientSpeakByDefault: "画布同步语音播报",
     idleSleep: "久置闭眼打盹 (5m)",
     bargeIn: "语音打断 (Barge-in)",
     previewSpeak: "试听",
@@ -394,6 +407,11 @@ const ZH_CN: UiMessages = {
     sttKeyPlaceholder: "可选：专用 STT API Key",
     ttsKeyConfigured: "专用 TTS Key 已配置",
     ttsKeyPlaceholder: "可选：专用 TTS Key（本地服务可留空）",
+  },
+  stage: {
+    hardConfirmTitle: "不可逆外发操作 · 硬确认",
+    pinHint: "固定常驻（暂停自动消失）",
+    followUpPlaceholder: "继续对话或追问，回车发送…",
   },
   mcp: {
     title: "MCP 与技能",
@@ -642,6 +660,10 @@ const EN_US: UiMessages = {
     smartFollow: "Smart Follow",
     voiceFirst: "Voice First",
     silentHud: "Silent HUD",
+    hudDisplayMode: "Display Style",
+    hudAmbientCanvas: "Ambient Canvas",
+    hudCompactBubble: "Compact Bubble",
+    ambientSpeakByDefault: "Speak on Canvas",
     idleSleep: "Idle Sleep (5m)",
     bargeIn: "Barge-in Interruption",
     previewSpeak: "Test Voice",
@@ -663,6 +685,11 @@ const EN_US: UiMessages = {
     sttKeyPlaceholder: "Optional: Dedicated STT API Key",
     ttsKeyConfigured: "Dedicated TTS Key saved",
     ttsKeyPlaceholder: "Optional: Dedicated TTS Key (blank for local)",
+  },
+  stage: {
+    hardConfirmTitle: "Irreversible External Action · Hard Confirm",
+    pinHint: "Pin to keep visible",
+    followUpPlaceholder: "Continue conversation, press Enter…",
   },
   mcp: {
     title: "MCP & Skills",
@@ -911,6 +938,10 @@ const JA_JP: UiMessages = {
     smartFollow: "スマート追従",
     voiceFirst: "音声優先",
     silentHud: "静音 HUD",
+    hudDisplayMode: "表示スタイル",
+    hudAmbientCanvas: "空間キャンバス",
+    hudCompactBubble: "コンパクト吹き出し",
+    ambientSpeakByDefault: "キャンバス音声読み上げ",
     idleSleep: "待機スリープ (5分)",
     bargeIn: "割り込み発話",
     previewSpeak: "試聴",
@@ -932,6 +963,11 @@ const JA_JP: UiMessages = {
     sttKeyPlaceholder: "任意：専用 STT API Key",
     ttsKeyConfigured: "専用 TTS キー保存済み",
     ttsKeyPlaceholder: "任意：専用 TTS API Key（ローカルは空欄）",
+  },
+  stage: {
+    hardConfirmTitle: "外部送信・削除操作 · 必須確認",
+    pinHint: "ピン留め（自動消去を停止）",
+    followUpPlaceholder: "続けて入力、Enter で送信…",
   },
   mcp: {
     title: "MCP とスキル",

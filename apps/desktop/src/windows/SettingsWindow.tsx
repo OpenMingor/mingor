@@ -11,6 +11,7 @@ import {
   type CostPreset,
   type DecisionPlaneMode,
   type ExecutionMode,
+  type HudDisplayMode,
   type LlmProtocol,
   type LlmProviderId,
   type McpServerConfig,
@@ -1340,6 +1341,52 @@ export function SettingsWindow(): React.ReactElement {
                     }
                   />
                 </div>
+
+                <div className="control-row">
+                  <span className="control-title">{msg.companion.hudDisplayMode}</span>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["ambient_canvas", msg.companion.hudAmbientCanvas],
+                        ["compact_bubble", msg.companion.hudCompactBubble],
+                      ] as Array<[HudDisplayMode, string]>
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`seg-btn ${(config.hudDisplayMode ?? "ambient_canvas") === mode ? "active" : ""}`}
+                        onClick={() =>
+                          void persistConfig(
+                            { ...config, hudDisplayMode: mode },
+                            label,
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {(config.hudDisplayMode ?? "ambient_canvas") === "ambient_canvas" && (
+                  <div className="control-row">
+                    <span className="control-title">
+                      {msg.companion.ambientSpeakByDefault}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(config.ambientSpeakByDefault)}
+                      className={`obs-switch ${config.ambientSpeakByDefault ? "on" : ""}`}
+                      onClick={() =>
+                        void persistConfig({
+                          ...config,
+                          ambientSpeakByDefault: !config.ambientSpeakByDefault,
+                        })
+                      }
+                    />
+                  </div>
+                )}
 
                 <div className="control-row">
                   <span className="control-title">{msg.companion.outputMode}</span>

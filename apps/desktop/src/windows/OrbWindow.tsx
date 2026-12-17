@@ -24,6 +24,7 @@ import {
 } from "../components/Icons";
 import { getMessages, resolveLocale } from "../i18n";
 import {
+  emitAmbientVoiceSubtitle,
   hideDesktopWindow,
   isTauriRuntime,
   launchLocalApp,
@@ -116,6 +117,9 @@ function shouldAutoSpeakReply(
 ): boolean {
   if (cfg.outputMode === "silent_hud") return false;
   if (cfg.outputMode === "voice_first") return true;
+  if (cfg.hudDisplayMode === "ambient_canvas") {
+    return Boolean(cfg.ambientSpeakByDefault);
+  }
   if (cfg.voiceEngine.ttsMode === "openai_compatible") return true;
   return cfg.outputMode === "smart_follow" && lastChannel === "voice";
 }
@@ -273,6 +277,7 @@ export function OrbWindow(): React.ReactElement {
   const cancelVoiceListening = useCallback(() => {
     steeringSessionRef.current = false;
     micRef.current?.cancel();
+    void emitAmbientVoiceSubtitle("", false);
     if (orbStateRef.current === "listening") {
       setOrbState(isTaskBusyRef.current ? "acting" : "idle");
       if (!isTaskBusyRef.current) {
@@ -311,12 +316,17 @@ export function OrbWindow(): React.ReactElement {
       const busyNow = isTaskBusyRef.current;
       steeringSessionRef.current = busyNow;
 
+      const useAmbient = cfg.hudDisplayMode === "ambient_canvas";
+      const listenPrompt = `🎤 ${busyNow ? t.steeringListeningHint : t.listeningHint}`;
       setOrbState("listening");
       setShowHud(false);
       setTraceExpanded(false);
-      setProcessLine(
-        `🎤 ${busyNow ? t.steeringListeningHint : t.listeningHint}`,
-      );
+      if (useAmbient) {
+        setProcessLine("");
+        void emitAmbientVoiceSubtitle(listenPrompt, true);
+      } else {
+        setProcessLine(listenPrompt);
+      }
       playMicStartCue(cfg.outputMode === "silent_hud");
 
       await mic.start(
@@ -325,18 +335,27 @@ export function OrbWindow(): React.ReactElement {
         {
         onSpeechStart: () => {
           const curT = msgRef.current.orb;
-          setProcessLine(
-            `🎤 ${activeAutoStopRef.current ? curT.capturingAutoStopHint : curT.listeningHint}`,
-          );
+          const line = `🎤 ${activeAutoStopRef.current ? curT.capturingAutoStopHint : curT.listeningHint}`;
+          if (configRef.current.hudDisplayMode === "ambient_canvas") {
+            void emitAmbientVoiceSubtitle(line, true);
+          } else {
+            setProcessLine(line);
+          }
         },
         onInterimTranscript: (interim) => {
           if (interim.includes("识别中") || interim.includes("转写中")) {
             playMicStopCue(configRef.current.outputMode === "silent_hud");
           }
-          setProcessLine(`🎤 ${interim}`);
+          const line = `🎤 ${interim}`;
+          if (configRef.current.hudDisplayMode === "ambient_canvas") {
+            void emitAmbientVoiceSubtitle(line, true);
+          } else {
+            setProcessLine(line);
+          }
         },
         onFinalTranscript: (finalText) => {
           const curT = msgRef.current.orb;
+          const useCanvasNow = configRef.current.hudDisplayMode === "ambient_canvas";
           const wasSteering =
             steeringSessionRef.current || isTaskBusyRef.current;
           steeringSessionRef.current = false;
@@ -354,11 +373,15 @@ export function OrbWindow(): React.ReactElement {
             const disposition = classifySteeringIntent(finalText);
             setShowHud(false);
             setTraceExpanded(false);
-            setProcessLine(
+            const steerLine =
               disposition === "abort"
                 ? curT.abortedLabel
-                : curT.steeredLabel(finalText.slice(0, 48)),
-            );
+                : curT.steeredLabel(finalText.slice(0, 48));
+            if (useCanvasNow) {
+              void emitAmbientVoiceSubtitle(steerLine, true);
+            } else {
+              setProcessLine(steerLine);
+            }
             setTraceLines((prev) => [
               ...prev.slice(-14),
               disposition === "abort"
@@ -374,9 +397,13 @@ export function OrbWindow(): React.ReactElement {
                   isTaskBusyRef.current = false;
                   setOrbState("idle");
                   setProcessLine("");
-                  setHudMeta("STEER · ABORT");
-                  setHudText(curT.abortedLabel);
-                  setShowHud(true);
+                  if (!useCanvasNow) {
+                    setHudMeta("STEER · ABORT");
+                    setHudText(curT.abortedLabel);
+                    setShowHud(true);
+                  } else {
+                    void emitAmbientVoiceSubtitle("", false);
+                  }
                   return;
                 }
                 if (res.appliedMode === "steered_loop") {
@@ -389,12 +416,15 @@ export function OrbWindow(): React.ReactElement {
                   isTaskBusyRef.current = false;
                   setOrbState("idle");
                   setProcessLine("");
+                  void emitAmbientVoiceSubtitle("", false);
                   return;
                 }
                 // Seamlessly continue as a fresh contextual turn so speech is never lost
                 isTaskBusyRef.current = true;
                 setOrbState("thinking");
-                setProcessLine(curT.thinkingLabel);
+                if (!useCanvasNow) {
+                  setProcessLine(curT.thinkingLabel);
+                }
                 await submitUserTurn(voiceTurn, []);
               } catch (err) {
                 setOrbState("idle");
@@ -415,14 +445,23 @@ export function OrbWindow(): React.ReactElement {
           setShowHud(false);
           setTraceExpanded(false);
           setTraceLines([`🎤 ${finalText}`]);
-          setProcessLine(`🎤 「${shortSpoken}」 · ${curT.thinkingLabel}`);
+          const thinkingSubtitle = `🎤 「${shortSpoken}」 · ${curT.thinkingLabel}`;
+          if (useCanvasNow) {
+            setProcessLine("");
+            void emitAmbientVoiceSubtitle(thinkingSubtitle, true);
+          } else {
+            setProcessLine(thinkingSubtitle);
+          }
           void submitUserTurn(voiceTurn, []).catch((err) => {
             isTaskBusyRef.current = false;
             setOrbState("idle");
             setProcessLine("");
-            setHudMeta("ERROR");
-            setHudText(err instanceof Error ? err.message : String(err));
-            setShowHud(true);
+            void emitAmbientVoiceSubtitle("", false);
+            if (!useCanvasNow) {
+              setHudMeta("ERROR");
+              setHudText(err instanceof Error ? err.message : String(err));
+              setShowHud(true);
+            }
           });
         },
         onBargeIn: () => {
@@ -557,7 +596,9 @@ export function OrbWindow(): React.ReactElement {
           if (!voiceBusy) {
             setOrbState(st);
           }
-          if (st === "thinking") {
+          if (configRef.current.hudDisplayMode === "ambient_canvas") {
+            setProcessLine("");
+          } else if (st === "thinking") {
             setProcessLine((prev) => prev || msgRef.current.orb.thinkingLabel);
           } else if (st === "acting") {
             setProcessLine((prev) => prev || msgRef.current.orb.actingLabel);
@@ -581,7 +622,9 @@ export function OrbWindow(): React.ReactElement {
           setTraceExpanded(false);
           setHudText(notice);
           setHudMeta("KILL SWITCH");
-          setShowHud(true);
+          if (configRef.current.hudDisplayMode !== "ambient_canvas") {
+            setShowHud(true);
+          }
         }),
       ),
       subscribeAsync(() =>
@@ -606,6 +649,7 @@ export function OrbWindow(): React.ReactElement {
         listenChatStream((evt: ChatStreamEvent) => {
           wakeCompanion();
           const cfg = configRef.current;
+          const useAmbientCanvas = cfg.hudDisplayMode === "ambient_canvas";
           const shouldSpeak = shouldAutoSpeakReply(
             cfg,
             lastTurnChannelRef.current,
@@ -621,7 +665,9 @@ export function OrbWindow(): React.ReactElement {
             setTraceExpanded(false);
             setHudText("");
             setHudMeta(`TIER-0 · ${evt.latencyMs}ms · 0 tok`);
-            setShowHud(true);
+            if (!useAmbientCanvas) {
+              setShowHud(true);
+            }
             if (evt.ruleId === "tier0.output.silent") {
               ttsRef.current?.stop();
               void saveAppConfig({ ...cfg, outputMode: "silent_hud" });
@@ -641,12 +687,24 @@ export function OrbWindow(): React.ReactElement {
             }
           } else if (evt.type === "approval_required") {
             setOrbState("waiting_approval");
-            setPendingApproval({
-              actionId: evt.actionId,
-              toolName: evt.toolName,
-              rawMechanicalParams: evt.rawMechanicalParams,
-              summary: evt.summary,
-            });
+            if (!useAmbientCanvas && !evt.hardConfirm) {
+              setPendingApproval({
+                actionId: evt.actionId,
+                toolName: evt.toolName,
+                rawMechanicalParams: evt.rawMechanicalParams,
+                summary: evt.summary,
+              });
+            }
+          } else if (evt.type === "stage_narration") {
+            if (!useAmbientCanvas) {
+              setProcessLine(evt.text);
+            }
+            setTraceLines((prev) => [...prev.slice(-14), `⋯ ${evt.text}`]);
+          } else if (evt.type === "stage_present") {
+            if (useAmbientCanvas) {
+              setShowHud(false);
+              setProcessLine("");
+            }
           } else if (evt.type === "tool_call") {
             setOrbState("acting");
             // Reset any stray draft text/speech if a tool step begins so only
@@ -659,9 +717,11 @@ export function OrbWindow(): React.ReactElement {
               .map(([k, v]) => `${k}=${v}`)
               .join(" ");
             const entry = `⚡ ${evt.toolName}${paramPreview ? ` (${paramPreview})` : ""}`;
-            // Keep thinking/execution tucked in the unobtrusive single-line pill
+            // Keep thinking/execution tucked in the unobtrusive single-line pill (compact mode only)
             setShowHud(false);
-            setProcessLine(entry);
+            if (!useAmbientCanvas) {
+              setProcessLine(entry);
+            }
             setTraceLines((prev) => [...prev.slice(-14), entry]);
             if (evt.toolName.startsWith("browser.")) {
               void openDesktopWindow("pip-stage");
@@ -670,13 +730,15 @@ export function OrbWindow(): React.ReactElement {
             setPendingApproval(null);
             const curT = msgRef.current.orb;
             if (evt.disposition === "abort") {
-              setProcessLine(curT.abortedLabel);
+              if (!useAmbientCanvas) setProcessLine(curT.abortedLabel);
               setTraceLines((prev) => [
                 ...prev.slice(-14),
                 `⏹ ${evt.instruction}`,
               ]);
             } else {
-              setProcessLine(curT.steeredLabel(evt.instruction.slice(0, 48)));
+              if (!useAmbientCanvas) {
+                setProcessLine(curT.steeredLabel(evt.instruction.slice(0, 48)));
+              }
               setTraceLines((prev) => [
                 ...prev.slice(-14),
                 `↪ ${evt.instruction}`,
@@ -687,7 +749,9 @@ export function OrbWindow(): React.ReactElement {
             const prefix = evt.ok ? "✓" : "✕";
             const oneLine = evt.summary.replace(/\s+/g, " ").trim().slice(0, 96);
             lastToolOutcomeRef.current = `${prefix} ${evt.toolName}: ${evt.summary.slice(0, 220)}`;
-            setProcessLine(`${prefix} ${evt.toolName} · ${oneLine}`);
+            if (!useAmbientCanvas) {
+              setProcessLine(`${prefix} ${evt.toolName} · ${oneLine}`);
+            }
             setTraceLines((prev) => [
               ...prev.slice(-14),
               `${prefix} ${evt.toolName}: ${evt.summary.slice(0, 200)}`,
@@ -713,10 +777,14 @@ export function OrbWindow(): React.ReactElement {
                 `🎤 ${spoken}`,
                 `→ ${evt.modelUsed} (${evt.target})`,
               ]);
-              setProcessLine(`🎤 「${shortSpoken}」 · ${evt.modelUsed}`);
+              if (!useAmbientCanvas) {
+                setProcessLine(`🎤 「${shortSpoken}」 · ${evt.modelUsed}`);
+              }
             } else {
               setTraceLines([`→ ${evt.modelUsed} (${evt.target})`]);
-              setProcessLine(msgRef.current.orb.thinkingLabel);
+              if (!useAmbientCanvas) {
+                setProcessLine(msgRef.current.orb.thinkingLabel);
+              }
             }
             if (evt.target === "virtual_browser") {
               void openDesktopWindow("pip-stage");
@@ -747,7 +815,7 @@ export function OrbWindow(): React.ReactElement {
                 .map((s) => s.trim())
                 .filter(Boolean)
                 .slice(-1)[0];
-              if (inThink) {
+              if (inThink && !useAmbientCanvas) {
                 setProcessLine(
                   latestThought
                     ? `💭 ${latestThought.slice(0, 64)}`
@@ -763,7 +831,9 @@ export function OrbWindow(): React.ReactElement {
             if (answer.length > 0) {
               setProcessLine("");
               setHudText(answer);
-              setShowHud(true);
+              if (!useAmbientCanvas) {
+                setShowHud(true);
+              }
               if (shouldSpeak && answer.length > spokenAnswerLenRef.current) {
                 const freshSpeech = answer.slice(spokenAnswerLenRef.current);
                 spokenAnswerLenRef.current = answer.length;
@@ -787,7 +857,9 @@ export function OrbWindow(): React.ReactElement {
             ).answer;
             if (!finalClean && lastToolOutcomeRef.current) {
               setHudText(lastToolOutcomeRef.current);
-              setShowHud(true);
+              if (!useAmbientCanvas) {
+                setShowHud(true);
+              }
               if (shouldSpeak) {
                 ttsRef.current?.pushDelta(
                   lastToolOutcomeRef.current,
@@ -804,7 +876,9 @@ export function OrbWindow(): React.ReactElement {
             setProcessLine("");
             setHudMeta("ERROR");
             setHudText(evt.message);
-            setShowHud(true);
+            if (!useAmbientCanvas) {
+              setShowHud(true);
+            }
           }
         }),
       ),
