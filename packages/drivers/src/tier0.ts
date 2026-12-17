@@ -66,7 +66,7 @@ const APP_ALIASES: Record<string, string> = {
 };
 
 const NON_LOCAL_APP_TARGET_PATTERN =
-  /(https?:\/\/|www\.|\.[a-z]{2,6}(\/|$)|网页|网站|网址|链接|新闻|页面|看看|查一下|搜索|然后|并且|并告诉我|里|中的|文件|目录|\/)/i;
+  /(https?:\/\/|www\.|\.[a-z]{2,6}(\/|$)|网页|网站|网址|链接|新闻|页面|看看|查一下|搜索|然后|并且|并|再|新建|创建|添加|写|输[入出]|记[一录下]|发[送个条给]|按|点击|保存|复制|粘贴|删除|里|中的|文件|目录|\/)/i;
 
 /**
  * Tier 0 deterministic local intent engine (0 LLM tokens, < 20ms latency).

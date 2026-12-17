@@ -46,7 +46,7 @@ const AGENT_LOOP_SYSTEM_PROMPT = [
   "- fs.write_file { path, content }",
   "- fs.delete_file { path }",
   "- shell.exec { program, args[] }",
-  "Best practices: For native desktop software tasks, call desktop.inspect_ui first to obtain exact button/input (nx, ny) coordinates before desktop.click / desktop.type. You may batch 1 to 4 sequential tools in one turn.",
+  "Best practices: For native desktop software tasks, prefer canonical OS app names (e.g. macOS: Notes, Calculator, Calendar, Reminders, Finder, Terminal, Safari, Google Chrome; Windows: notepad.exe, calc.exe, chrome). You may batch 1 to 4 sequential tools in one turn (for example: desktop.launch_app -> desktop.hotkey cmd+n -> desktop.type with targetApp); the host automatically waits for focus and UI readiness between steps. Use desktop.inspect_ui first when you need exact button/input (nx, ny) coordinates before desktop.click.",
   "If you need to invoke 1 to 4 sequential tools, emit ONLY a <mingor_actions>[{\"tool\":\"...\",\"params\":{...}}]</mingor_actions> block. NEVER output <｜DSML｜...> or other XML function-call wrappers.",
   "When you have enough information to answer the user (or if OS permission / user takeover requires stopping), reply directly in natural language without <mingor_actions>.",
 ].join("\n");

@@ -799,7 +799,8 @@ impl FocusTracker for MacOsPlatform {
         }
 
         if !target.app_name.trim().is_empty() {
-            let name = sanitize_app_arg(&target.app_name)?;
+            let canonical = canonicalize_macos_app_name(&target.app_name);
+            let name = sanitize_app_arg(&canonical)?;
             let status = Command::new("/usr/bin/open")
                 .args(["-a", &name])
                 .status()
@@ -1322,9 +1323,38 @@ impl InputController for MacOsPlatform {
 }
 
 #[cfg(target_os = "macos")]
+fn canonicalize_macos_app_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_lowercase().as_str() {
+        "备忘录" | "notes" | "apple notes" => "Notes".into(),
+        "计算器" | "calculator" => "Calculator".into(),
+        "日历" | "calendar" => "Calendar".into(),
+        "提醒" | "提醒事项" | "reminders" => "Reminders".into(),
+        "邮件" | "mail" => "Mail".into(),
+        "访达" | "finder" => "Finder".into(),
+        "终端" | "terminal" => "Terminal".into(),
+        "微信" | "wechat" => "WeChat".into(),
+        "浏览器" | "谷歌浏览器" | "google chrome" | "chrome" | "chrome浏览器" => {
+            "Google Chrome".into()
+        }
+        "safari" | "safari浏览器" => "Safari".into(),
+        "系统设置" | "设置" | "system settings" | "system preferences" => {
+            "System Settings".into()
+        }
+        "音乐" | "music" => "Music".into(),
+        "飞书" | "lark" => "Lark".into(),
+        "钉钉" | "dingtalk" => "DingTalk".into(),
+        "企业微信" | "wecom" => "WeCom".into(),
+        "vs code" | "vscode" => "Visual Studio Code".into(),
+        _ => trimmed.to_string(),
+    }
+}
+
+#[cfg(target_os = "macos")]
 impl ApplicationLauncher for MacOsPlatform {
     fn launch_app(&self, app_name: &str) -> PlatformResult<()> {
-        let trimmed = sanitize_app_arg(app_name)?;
+        let canonical = canonicalize_macos_app_name(app_name);
+        let trimmed = sanitize_app_arg(&canonical)?;
         let status = Command::new("/usr/bin/open")
             .arg("-a")
             .arg(&trimmed)

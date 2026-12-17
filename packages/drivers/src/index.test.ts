@@ -394,6 +394,36 @@ describe("@mingor/drivers", () => {
       ),
     ).toBe(true);
 
+    const notesMultiStepTurn = {
+      turnId: "t-notes-multi",
+      inputChannel: "text" as const,
+      text: "打开备忘录 新建一条然后输出文字：明天下午10点要记得缴费。",
+      attachments: [],
+      timestamp: Date.now(),
+    };
+    expect(tier0.match("打开备忘录新建一条")).toBeNull();
+    expect(
+      shouldAutoEscalateToAgentLoop(
+        notesMultiStepTurn,
+        router.route(notesMultiStepTurn, "auto"),
+      ),
+    ).toBe(true);
+
+    const hostOverrideTurn = {
+      turnId: "t-host-override",
+      inputChannel: "text" as const,
+      text: "帮我处理一下当前页面",
+      attachments: [],
+      overrideExecutionMode: "host_native" as const,
+      timestamp: Date.now(),
+    };
+    expect(
+      shouldAutoEscalateToAgentLoop(
+        hostOverrideTurn,
+        router.route(hostOverrideTurn, "auto"),
+      ),
+    ).toBe(true);
+
     const chatTurn = {
       turnId: "t-chat",
       inputChannel: "text" as const,

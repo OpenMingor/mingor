@@ -749,9 +749,12 @@ impl ApplicationLauncher for WindowsPlatform {
             return Err(PlatformError::Internal("invalid application name".into()));
         }
         let exe = match trimmed.to_lowercase().as_str() {
-            "calculator" => "calc.exe",
-            "notepad" => "notepad.exe",
-            "terminal" => "wt.exe",
+            "calculator" | "计算器" => "calc.exe",
+            "notepad" | "记事本" | "备忘录" | "notes" => "notepad.exe",
+            "terminal" | "终端" => "wt.exe",
+            "explorer" | "资源管理器" | "访达" => "explorer.exe",
+            "google chrome" | "chrome" | "谷歌浏览器" | "浏览器" => "chrome.exe",
+            "edge" | "microsoft edge" => "msedge.exe",
             _ => trimmed,
         };
         Command::new(exe).spawn().map(|_| ()).map_err(|e| {

@@ -497,6 +497,9 @@ pub fn execute_host_action(
             }
             match ctx.platform.restore_focus(&target) {
                 Ok(()) => {
+                    if ctx.platform.platform_name() != "mock" {
+                        std::thread::sleep(std::time::Duration::from_millis(140));
+                    }
                     let _ = ctx.platform.record_external_target(target.clone());
                     emit_overlay(
                         ctx,
@@ -560,12 +563,45 @@ pub fn execute_host_action(
             }
             match ctx.platform.launch_app(app_name) {
                 Ok(()) => {
-                    let _ = ctx.platform.record_external_target(ExternalWindowRef {
+                    // Wait until the newly launched app actually takes OS foreground focus
+                    // so subsequent batched actions (e.g. Cmd+N -> desktop.type) land reliably.
+                    let mut settled_ref = ExternalWindowRef {
                         app_id: String::new(),
                         app_name: app_name.to_string(),
                         window_title: String::new(),
                         pid: 0,
-                    });
+                    };
+                    if ctx.platform.platform_name() != "mock" {
+                        let expected_lower = app_name.to_lowercase();
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_millis(1500);
+                        while std::time::Instant::now() < deadline {
+                            std::thread::sleep(std::time::Duration::from_millis(80));
+                            if let Ok(fg) = ctx.platform.get_foreground_app() {
+                                if !fg.is_mingor_self {
+                                    let fg_name = fg.app_name.to_lowercase();
+                                    let fg_id = fg.app_id.to_lowercase();
+                                    if fg_name.contains(&expected_lower)
+                                        || expected_lower.contains(&fg_name)
+                                        || fg_id.contains(&expected_lower)
+                                        || (expected_lower == "备忘录"
+                                            && (fg_name.contains("notes")
+                                                || fg_id.contains("apple.notes")))
+                                    {
+                                        settled_ref = ExternalWindowRef {
+                                            app_id: fg.app_id,
+                                            app_name: fg.app_name,
+                                            window_title: fg.window_title,
+                                            pid: fg.pid,
+                                        };
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(160));
+                    }
+                    let _ = ctx.platform.record_external_target(settled_ref);
                     emit_overlay(
                         ctx,
                         ActionOverlayEvent {
@@ -736,6 +772,9 @@ pub fn execute_host_action(
             ctx.kill_switch.disarm_when_idle();
             match res {
                 Ok(()) => {
+                    if ctx.platform.platform_name() != "mock" {
+                        std::thread::sleep(std::time::Duration::from_millis(180));
+                    }
                     emit_overlay(
                         ctx,
                         ActionOverlayEvent {
