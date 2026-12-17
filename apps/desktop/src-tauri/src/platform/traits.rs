@@ -254,6 +254,20 @@ pub trait SpeechRecognizerProvider: Send + Sync {
     ) -> PlatformResult<SpeechTranscriptionResult>;
 }
 
+pub trait SecretProtectionProvider: Send + Sync {
+    /// Encrypts secret bytes for at-rest storage in `credentials.vault` without
+    /// triggering intrusive OS password dialogs.
+    /// - Windows: native DPAPI (`CryptProtectData`, `CRYPTPROTECT_UI_FORBIDDEN`).
+    /// - macOS: device-bound AES-256-GCM authenticated encryption + `0600` seed.
+    fn protect_secret_bytes(&self, plaintext: &[u8]) -> PlatformResult<Vec<u8>>;
+
+    /// Decrypts secret bytes previously protected by `protect_secret_bytes`.
+    fn unprotect_secret_bytes(&self, ciphertext: &[u8]) -> PlatformResult<Vec<u8>>;
+
+    /// Applies owner-only permissions (e.g. Unix `0600`) to local vault files.
+    fn harden_secret_file_permissions(&self, path: &std::path::Path) -> PlatformResult<()>;
+}
+
 pub trait DesktopPlatform:
     FocusTracker
     + PrivacyMonitor
@@ -263,6 +277,7 @@ pub trait DesktopPlatform:
     + ApplicationLauncher
     + ScreenPerceptionProvider
     + SpeechRecognizerProvider
+    + SecretProtectionProvider
     + Send
     + Sync
 {

@@ -132,6 +132,10 @@ fn default_approval_policy() -> String {
     "always_ask".into()
 }
 
+fn default_secret_storage_mode() -> String {
+    "local_encrypted".into()
+}
+
 fn default_orb_click_action() -> String {
     "command_bar".into()
 }
@@ -149,6 +153,8 @@ pub struct MingorConfig {
     pub execution_mode: String,
     #[serde(default = "default_approval_policy")]
     pub action_approval_policy: String,
+    #[serde(default = "default_secret_storage_mode")]
+    pub secret_storage_mode: String,
     #[serde(default = "default_true")]
     pub show_action_overlay: bool,
     #[serde(default = "default_orb_click_action")]
@@ -175,6 +181,7 @@ impl Default for MingorConfig {
             output_mode: "smart_follow".into(),
             execution_mode: "auto".into(),
             action_approval_policy: default_approval_policy(),
+            secret_storage_mode: default_secret_storage_mode(),
             show_action_overlay: true,
             orb_click_action: default_orb_click_action(),
             mic_trigger_mode: "push_to_talk".into(),
@@ -262,11 +269,21 @@ mod tests {
         save_config_to_path(&path, &cfg).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("apiKey"));
-        assert!(!raw.contains("secret"));
+        assert!(!raw.contains("apiSecret"));
+        assert!(!raw.contains("password"));
+        assert!(!raw.contains("sk-"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&raw)
+                .unwrap()
+                .get("secretStorageMode")
+                .and_then(|v| v.as_str()),
+            Some("local_encrypted")
+        );
 
         let loaded = load_config_from_path(&path);
         assert_eq!(loaded.orb_theme_id, "obsidian-sprite");
         assert_eq!(loaded.execution_mode, "virtual_stage");
+        assert_eq!(loaded.secret_storage_mode, "local_encrypted");
         assert!(loaded.companion_behavior.eye_tracking);
 
         let _ = std::fs::remove_dir_all(&dir);

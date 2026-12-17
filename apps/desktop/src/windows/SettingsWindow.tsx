@@ -20,6 +20,7 @@ import {
   type OrbClickAction,
   type OrbState,
   type OutputMode,
+  type SecretStorageMode,
   type SttMode,
   type TtsMode,
 } from "@mingor/shared";
@@ -216,6 +217,14 @@ export function SettingsWindow(): React.ReactElement {
       ? msg.models.customName
       : activePreset.name;
   const hasStoredKey = configuredKeys.includes(activePreset.id);
+  const isSystemKeychain =
+    (config.secretStorageMode ?? "local_encrypted") === "system_keychain";
+  const activeVaultSavedLabel = isSystemKeychain
+    ? msg.models.keychainSaved
+    : msg.models.localVaultSaved;
+  const activeVaultBadgeLabel = isSystemKeychain
+    ? msg.models.keychainBadge
+    : msg.models.localVaultBadge;
   const activeThemeMeta =
     themes.find((t) => t.id === config.orbThemeId) ?? themes[0];
   const behavior = config.companionBehavior ?? {
@@ -263,7 +272,7 @@ export function SettingsWindow(): React.ReactElement {
     setApiKeyDraft("");
     const list = await listConfiguredProviders();
     setConfiguredKeys(list);
-    setStatusBanner(`${activeProviderDisplayName} · ${msg.models.keychainSaved}`);
+    setStatusBanner(`${activeProviderDisplayName} · ${activeVaultSavedLabel}`);
   };
 
   const handleDeleteKey = async () => {
@@ -592,7 +601,7 @@ export function SettingsWindow(): React.ReactElement {
               <h2>{msg.models.title}</h2>
               <span className="status-pill-badge">
                 <LockIcon size={11} />
-                Keychain
+                {activeVaultBadgeLabel}
               </span>
             </div>
 
@@ -870,7 +879,7 @@ export function SettingsWindow(): React.ReactElement {
                         className={`status-dot ${hasStoredKey ? "" : "amber"}`}
                       />
                       {hasStoredKey
-                        ? msg.models.keychainSaved
+                        ? activeVaultSavedLabel
                         : activePreset.id === "custom_openai"
                           ? msg.models.notConfiguredCustom
                           : msg.models.notConfigured}
@@ -2014,6 +2023,57 @@ export function SettingsWindow(): React.ReactElement {
                             label,
                           )
                         }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="control-row">
+                  <div className="control-label-col">
+                    <span className="control-title">
+                      {msg.security.secretStorageTitle}
+                    </span>
+                    <span className="control-sub">
+                      {msg.security.secretStorageSub}
+                    </span>
+                  </div>
+                  <div className="segmented-control">
+                    {(
+                      [
+                        ["local_encrypted", msg.security.secretLocalEncrypted],
+                        ["system_keychain", msg.security.secretSystemKeychain],
+                      ] as Array<[SecretStorageMode, string]>
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`seg-btn ${(config.secretStorageMode ?? "local_encrypted") === mode ? "active" : ""}`}
+                        onClick={() => {
+                          if (
+                            (config.secretStorageMode ?? "local_encrypted") ===
+                            mode
+                          ) {
+                            return;
+                          }
+                          void (async () => {
+                            try {
+                              await persistConfig(
+                                { ...config, secretStorageMode: mode },
+                                label,
+                              );
+                              const list = await listConfiguredProviders();
+                              setConfiguredKeys(list);
+                            } catch (err) {
+                              setStatusBanner(
+                                err instanceof Error
+                                  ? err.message
+                                  : String(err),
+                              );
+                            }
+                          })();
+                        }}
                       >
                         {label}
                       </button>

@@ -1,11 +1,13 @@
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
+use ring::rand::{SecureRandom, SystemRandom};
 use std::sync::RwLock;
 
 use super::traits::{
     AccessibilityProvider, ApplicationLauncher, CapturedScreenFrame, DesktopPlatform,
     DesktopWindowInfo, DisplayNormalizedCoord, ExternalWindowRef, FocusTracker, ForegroundAppInfo,
     InputController, MouseButton, PermissionManager, PermissionStatus, PlatformError,
-    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SpeechRecognizerProvider,
-    SpeechTranscriptionResult, UiTreeSnapshot,
+    PlatformResult, PrivacyMonitor, ScreenPerceptionProvider, SecretProtectionProvider,
+    SpeechRecognizerProvider, SpeechTranscriptionResult, UiTreeSnapshot,
 };
 
 /// Headless cross-platform mock used in automated CI tests across macOS/Windows/Linux.
@@ -172,6 +174,57 @@ impl SpeechRecognizerProvider for MockPlatform {
             latency_ms: 5,
             engine: "mock_native_stt".into(),
         })
+    }
+}
+
+const MOCK_VAULT_MAGIC: &[u8; 8] = b"MGRV1T\0\0";
+const MOCK_AES_KEY: [u8; 32] = [0x42u8; 32];
+
+impl SecretProtectionProvider for MockPlatform {
+    fn protect_secret_bytes(&self, plaintext: &[u8]) -> PlatformResult<Vec<u8>> {
+        let unbound = UnboundKey::new(&AES_256_GCM, &MOCK_AES_KEY)
+            .map_err(|_| PlatformError::Internal("mock AES init failed".into()))?;
+        let key = LessSafeKey::new(unbound);
+        let rng = SystemRandom::new();
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        rng.fill(&mut nonce_bytes)
+            .map_err(|_| PlatformError::Internal("mock CSPRNG failed".into()))?;
+        let mut buf = plaintext.to_vec();
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::from(MOCK_VAULT_MAGIC),
+            &mut buf,
+        )
+        .map_err(|_| PlatformError::Internal("mock AES seal failed".into()))?;
+        let mut out = Vec::with_capacity(8 + NONCE_LEN + buf.len());
+        out.extend_from_slice(MOCK_VAULT_MAGIC);
+        out.extend_from_slice(&nonce_bytes);
+        out.extend_from_slice(&buf);
+        Ok(out)
+    }
+
+    fn unprotect_secret_bytes(&self, ciphertext: &[u8]) -> PlatformResult<Vec<u8>> {
+        if ciphertext.len() < 8 + NONCE_LEN + 16 || &ciphertext[..8] != MOCK_VAULT_MAGIC {
+            return Err(PlatformError::Internal("invalid mock vault blob".into()));
+        }
+        let unbound = UnboundKey::new(&AES_256_GCM, &MOCK_AES_KEY)
+            .map_err(|_| PlatformError::Internal("mock AES init failed".into()))?;
+        let key = LessSafeKey::new(unbound);
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        nonce_bytes.copy_from_slice(&ciphertext[8..8 + NONCE_LEN]);
+        let mut buf = ciphertext[8 + NONCE_LEN..].to_vec();
+        let plain = key
+            .open_in_place(
+                Nonce::assume_unique_for_key(nonce_bytes),
+                Aad::from(MOCK_VAULT_MAGIC),
+                &mut buf,
+            )
+            .map_err(|_| PlatformError::Internal("mock AES open failed".into()))?;
+        Ok(plain.to_vec())
+    }
+
+    fn harden_secret_file_permissions(&self, _path: &std::path::Path) -> PlatformResult<()> {
+        Ok(())
     }
 }
 

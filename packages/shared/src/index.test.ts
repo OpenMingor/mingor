@@ -7,6 +7,7 @@ import {
   NormalizedRectSchema,
   PROVIDER_PRESETS,
   PipUserInputSchema,
+  SecretStorageModeSchema,
   SentenceChunker,
   SidecarMessageSchema,
   classifySteeringIntent,
@@ -32,6 +33,10 @@ describe("@mingor/shared schemas", () => {
     expect(parsed.voiceEngine.enableBargeIn).toBe(true);
     expect(parsed.voiceEngine.sttMode).toBe("system_browser");
     expect(parsed.voiceEngine.ttsMode).toBe("system_speech");
+    expect(parsed.secretStorageMode).toBe("local_encrypted");
+    expect(SecretStorageModeSchema.parse("local_encrypted")).toBe("local_encrypted");
+    expect(SecretStorageModeSchema.parse("system_keychain")).toBe("system_keychain");
+    expect(() => SecretStorageModeSchema.parse("plaintext")).toThrow();
   });
 
   it("includes domestic, global, and key-free local Ollama provider presets", () => {

@@ -8,7 +8,7 @@
 2. **零 Python 运行时依赖红线**：核心功能（VAD、ASR、TTS、截屏、控件树、浏览器操控）禁止强依赖本地 Python 环境。
 3. **安全护栏不可绕过红线**：一切执行驱动调用前必须经由 `packages/security-guard` 三色策略中间件；一切本机键鼠注入前必须检查 Rust 层 `INPUT_INJECTION_LOCKED` 急停锁。
 4. **本地 IPC 必须鉴权红线**：Agent Core Sidecar 严禁监听 `0.0.0.0` 或无鉴权端口，必须仅绑定 `127.0.0.1` 且首帧强校验父进程经 `stdin` 注入的 256-bit Session Token。
-5. **密钥零明文落盘红线**：所有 API Key 必须通过系统原生安全存储（macOS Keychain / Windows Credential Manager）保存，严禁明文写入配置文件或日志。
+5. **密钥零明文落盘红线**：所有 API Key 严禁明文写入普通配置文件或日志；默认收口在跨平台 `SecretProtectionProvider` 的权限隔离加密凭证库 `credentials.vault`（Windows 使用系统原生 DPAPI `CryptProtectData`、macOS 使用 `0600` 设备绑定 AES-256-GCM，免系统密码框打扰），并保留可选系统原生钥匙串模式。
 6. **Open-Core 边界红线**：本公开主仓内严禁出现付费判断、订阅计费代码、私有 API 域名或闭源密钥；一切商业扩展点只通过 `packages/extensions-api` 中立接口暴露。
 7. **契约先行红线**：任何跨进程消息与配置变更，必须先更新 `packages/shared` 的 Zod Schema 及 Rust 对应结构体，再修改两端实现。
 8. **禁止假实现与跳过验证红线**：禁止用 `TODO` 或假数据宣称完成；未实际运行编译与测试前绝不宣称通过。

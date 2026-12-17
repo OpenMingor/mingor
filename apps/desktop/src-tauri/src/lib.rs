@@ -28,6 +28,7 @@ use platform::traits::{
     PermissionStatus, PlatformError, SystemPermissionCheck,
 };
 use security::kill_switch::KillSwitch;
+use security::secret_store::SecretStorageMode;
 use security::session_token::generate_session_token;
 use sidecar::SidecarManager;
 
@@ -536,11 +537,22 @@ fn save_config(
     state: State<'_, AppRuntimeState>,
     new_config: MingorConfig,
 ) -> Result<MingorConfig, String> {
+    let prev_mode = state
+        .config
+        .read()
+        .map(|g| SecretStorageMode::from_config_str(&g.secret_storage_mode))
+        .unwrap_or(SecretStorageMode::LocalEncrypted);
+    let next_mode = SecretStorageMode::from_config_str(&new_config.secret_storage_mode);
+
     let path = config_file_path()?;
     save_config_to_path(&path, &new_config)?;
     {
         let mut guard = state.config.write().map_err(|e| e.to_string())?;
         *guard = new_config.clone();
+    }
+    if prev_mode != next_mode {
+        let _ =
+            security::secret_store::migrate_storage_mode(&*state.platform, prev_mode, next_mode);
     }
     if !new_config.show_action_overlay {
         hide_action_overlay(&app, &state.overlay_hide_gen);
@@ -761,22 +773,40 @@ async fn trigger_emergency_stop(
     Ok(state.kill_switch.is_locked())
 }
 
+fn active_secret_mode(state: &AppRuntimeState) -> SecretStorageMode {
+    state
+        .config
+        .read()
+        .map(|c| SecretStorageMode::from_config_str(&c.secret_storage_mode))
+        .unwrap_or(SecretStorageMode::LocalEncrypted)
+}
+
 #[tauri::command]
-fn save_provider_secret(provider_id: String, secret: String) -> Result<(), String> {
+fn save_provider_secret(
+    state: State<'_, AppRuntimeState>,
+    provider_id: String,
+    secret: String,
+) -> Result<(), String> {
     if provider_id.trim().is_empty() || secret.trim().is_empty() {
         return Err("provider_id and secret must not be empty".into());
     }
-    security::secret_store::store_api_key(provider_id.trim(), secret.trim())
+    let mode = active_secret_mode(&state);
+    security::secret_store::store_api_key(&*state.platform, mode, provider_id.trim(), secret.trim())
 }
 
 #[tauri::command]
-fn delete_provider_secret(provider_id: String) -> Result<(), String> {
-    security::secret_store::delete_api_key(provider_id.trim())
+fn delete_provider_secret(
+    state: State<'_, AppRuntimeState>,
+    provider_id: String,
+) -> Result<(), String> {
+    let mode = active_secret_mode(&state);
+    security::secret_store::delete_api_key(&*state.platform, mode, provider_id.trim())
 }
 
 #[tauri::command]
-fn list_configured_providers() -> Vec<String> {
-    security::secret_store::list_configured_provider_ids()
+fn list_configured_providers(state: State<'_, AppRuntimeState>) -> Vec<String> {
+    let mode = active_secret_mode(&state);
+    security::secret_store::list_configured_provider_ids(&*state.platform, mode)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -807,17 +837,19 @@ fn is_loopback_url(url: Option<&str>) -> bool {
 }
 
 fn load_voice_key_or_default(
+    platform: &dyn DesktopPlatform,
+    mode: SecretStorageMode,
     dedicated_slot: &str,
     default_provider: &str,
     service_url: Option<&str>,
 ) -> Result<Option<String>, String> {
-    if let Some(key) = security::secret_store::load_api_key(dedicated_slot)? {
+    if let Some(key) = security::secret_store::load_api_key(platform, mode, dedicated_slot)? {
         return Ok(Some(key));
     }
     if is_loopback_url(service_url) || default_provider == "ollama" {
         return Ok(None);
     }
-    security::secret_store::load_api_key(default_provider)
+    security::secret_store::load_api_key(platform, mode, default_provider)
 }
 
 #[tauri::command]
@@ -863,7 +895,10 @@ async fn transcribe_voice(
         });
     }
 
+    let secret_mode = SecretStorageMode::from_config_str(&cfg.secret_storage_mode);
     let api_key = load_voice_key_or_default(
+        &*state.platform,
+        secret_mode,
         "voice_stt",
         &cfg.model_routing.default_profile.provider_id,
         cfg.voice_engine.stt_base_url.as_deref(),
@@ -908,7 +943,10 @@ async fn synthesize_voice(
     text: String,
 ) -> Result<VoiceSynthesizeResponse, String> {
     let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
+    let secret_mode = SecretStorageMode::from_config_str(&cfg.secret_storage_mode);
     let api_key = load_voice_key_or_default(
+        &*state.platform,
+        secret_mode,
         "voice_tts",
         &cfg.model_routing.default_profile.provider_id,
         cfg.voice_engine.tts_base_url.as_deref(),
@@ -946,10 +984,11 @@ async fn fetch_provider_models(
     state: State<'_, AppRuntimeState>,
     profile: ModelProfile,
 ) -> Result<ModelListResponse, String> {
+    let mode = active_secret_mode(&state);
     let api_key = if profile.provider_id == "ollama" {
         None
     } else {
-        security::secret_store::load_api_key(&profile.provider_id)?
+        security::secret_store::load_api_key(&*state.platform, mode, &profile.provider_id)?
     };
 
     let endpoint = state.sidecar.get_or_spawn().await?;
@@ -978,10 +1017,11 @@ async fn test_provider_connection(
     state: State<'_, AppRuntimeState>,
     profile: ModelProfile,
 ) -> Result<ConnectionTestResponse, String> {
+    let mode = active_secret_mode(&state);
     let api_key = if profile.provider_id == "ollama" {
         None
     } else {
-        security::secret_store::load_api_key(&profile.provider_id)?
+        security::secret_store::load_api_key(&*state.platform, mode, &profile.provider_id)?
     };
 
     let endpoint = state.sidecar.get_or_spawn().await?;
@@ -1539,14 +1579,18 @@ async fn run_autonomous_agent_inner(
 ) -> Result<(), String> {
     let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
     let provider_id = cfg.model_routing.default_profile.provider_id.clone();
+    let secret_mode = SecretStorageMode::from_config_str(&cfg.secret_storage_mode);
     let api_key = if provider_id == "ollama" {
         None
     } else {
         let pid_clone = provider_id.clone();
-        tokio::task::spawn_blocking(move || security::secret_store::load_api_key(&pid_clone))
-            .await
-            .map_err(|e| format!("Keychain worker panicked: {e}"))?
-            .map_err(|e| format_secret_store_error(&provider_id, &e))?
+        let platform_clone = state.platform.clone();
+        tokio::task::spawn_blocking(move || {
+            security::secret_store::load_api_key(&*platform_clone, secret_mode, &pid_clone)
+        })
+        .await
+        .map_err(|e| format!("Keychain worker panicked: {e}"))?
+        .map_err(|e| format_secret_store_error(&provider_id, &e))?
     };
 
     if provider_id != "ollama" && provider_id != "custom_openai" && api_key.is_none() {
@@ -1697,14 +1741,18 @@ async fn submit_user_turn_inner(
     let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
 
     let provider_id = cfg.model_routing.default_profile.provider_id.clone();
+    let secret_mode = SecretStorageMode::from_config_str(&cfg.secret_storage_mode);
     let api_key = if provider_id == "ollama" {
         None
     } else {
         let pid_clone = provider_id.clone();
-        tokio::task::spawn_blocking(move || security::secret_store::load_api_key(&pid_clone))
-            .await
-            .map_err(|e| format!("Keychain worker panicked: {e}"))?
-            .map_err(|e| format_secret_store_error(&provider_id, &e))?
+        let platform_clone = state.platform.clone();
+        tokio::task::spawn_blocking(move || {
+            security::secret_store::load_api_key(&*platform_clone, secret_mode, &pid_clone)
+        })
+        .await
+        .map_err(|e| format!("Keychain worker panicked: {e}"))?
+        .map_err(|e| format_secret_store_error(&provider_id, &e))?
     };
 
     // Allow Tier 0 deterministic local commands to run even in 0-Key mode

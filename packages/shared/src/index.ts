@@ -41,6 +41,12 @@ export type ExecutionMode = z.infer<typeof ExecutionModeSchema>;
 export const ActionApprovalPolicySchema = z.enum(["always_ask", "auto_allow"]);
 export type ActionApprovalPolicy = z.infer<typeof ActionApprovalPolicySchema>;
 
+export const SecretStorageModeSchema = z.enum([
+  "local_encrypted",
+  "system_keychain",
+]);
+export type SecretStorageMode = z.infer<typeof SecretStorageModeSchema>;
+
 export const MicTriggerModeSchema = z.enum([
   "push_to_talk",
   "toggle",
@@ -126,6 +132,7 @@ export const MingorConfigSchema = z.object({
   outputMode: OutputModeSchema,
   executionMode: ExecutionModeSchema,
   actionApprovalPolicy: ActionApprovalPolicySchema.default("always_ask"),
+  secretStorageMode: SecretStorageModeSchema.default("local_encrypted"),
   showActionOverlay: z.boolean().default(true),
   orbClickAction: OrbClickActionSchema.default("command_bar"),
   micTriggerMode: MicTriggerModeSchema,
@@ -191,6 +198,7 @@ export function createDefaultConfig(): MingorConfig {
     outputMode: "smart_follow",
     executionMode: "auto",
     actionApprovalPolicy: "always_ask",
+    secretStorageMode: "local_encrypted",
     showActionOverlay: true,
     orbClickAction: "command_bar",
     micTriggerMode: "push_to_talk",

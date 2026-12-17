@@ -54,7 +54,10 @@ export interface UiMessages {
     fetchingModels: string;
     filterModelsPlaceholder: string;
     noModelsFound: string;
+    keychainBadge: string;
+    localVaultBadge: string;
     keychainSaved: string;
+    localVaultSaved: string;
     notConfigured: string;
     notConfiguredCustom: string;
     keylessLocal: string;
@@ -155,6 +158,10 @@ export interface UiMessages {
     approvalPolicySub: string;
     approvalAlwaysAsk: string;
     approvalAutoAllow: string;
+    secretStorageTitle: string;
+    secretStorageSub: string;
+    secretLocalEncrypted: string;
+    secretSystemKeychain: string;
     blacklistTitle: string;
     blacklistPlaceholder: string;
     add: string;
@@ -308,7 +315,10 @@ const ZH_CN: UiMessages = {
     fetchingModels: "拉取中...",
     filterModelsPlaceholder: "筛选模型 ID...",
     noModelsFound: "未返回可用模型",
-    keychainSaved: "已加密存入钥匙串",
+    keychainBadge: "系统钥匙串",
+    localVaultBadge: "本地加密库",
+    keychainSaved: "已加密存入系统钥匙串",
+    localVaultSaved: "已加密保存至本地保险库",
     notConfigured: "未配置",
     notConfiguredCustom: "未配置（无鉴权接口可留空）",
     keylessLocal: "免 Key",
@@ -416,6 +426,10 @@ const ZH_CN: UiMessages = {
     approvalPolicySub: "常规点击/输入/快捷键弹窗控制（红灯高危指令仍强制拦截）",
     approvalAlwaysAsk: "每次询问",
     approvalAutoAllow: "总是允许",
+    secretStorageTitle: "密钥存储方式",
+    secretStorageSub: "默认本地加密保险库零系统弹窗，仅本机账户可读",
+    secretLocalEncrypted: "本地加密库 (免弹窗)",
+    secretSystemKeychain: "系统钥匙串",
     blacklistTitle: "隐私黑名单",
     blacklistPlaceholder: "应用名 (如 WeChat / 1Password)",
     add: "添加",
@@ -570,7 +584,10 @@ const EN_US: UiMessages = {
     fetchingModels: "Fetching...",
     filterModelsPlaceholder: "Filter model ID...",
     noModelsFound: "No models returned",
+    keychainBadge: "Keychain",
+    localVaultBadge: "Local Vault",
     keychainSaved: "Encrypted in Keychain",
+    localVaultSaved: "Encrypted in Local Vault",
     notConfigured: "Not configured",
     notConfiguredCustom: "Optional (keyless allowed)",
     keylessLocal: "Keyless",
@@ -678,6 +695,10 @@ const EN_US: UiMessages = {
     approvalPolicySub: "Routine click/type/hotkey prompt policy (red-line rules still block)",
     approvalAlwaysAsk: "Always Ask",
     approvalAutoAllow: "Always Allow",
+    secretStorageTitle: "Secret Storage",
+    secretStorageSub: "Zero-prompt encrypted local vault bound to this device/account",
+    secretLocalEncrypted: "Local Vault (No Prompt)",
+    secretSystemKeychain: "System Keychain",
     blacklistTitle: "Privacy Blacklist",
     blacklistPlaceholder: "App name (e.g. 1Password)",
     add: "Add",
@@ -832,7 +853,10 @@ const JA_JP: UiMessages = {
     fetchingModels: "取得中...",
     filterModelsPlaceholder: "モデル ID で絞り込み...",
     noModelsFound: "モデルが見つかりません",
+    keychainBadge: "キーチェーン",
+    localVaultBadge: "ローカル暗号化",
     keychainSaved: "キーチェーン保存済み",
+    localVaultSaved: "ローカル暗号化保存済み",
     notConfigured: "未設定",
     notConfiguredCustom: "未設定（認証不要なら空欄可）",
     keylessLocal: "キー不要",
@@ -940,6 +964,10 @@ const JA_JP: UiMessages = {
     approvalPolicySub: "通常操作の承認ポップアップ設定（危険コマンドは常にブロック）",
     approvalAlwaysAsk: "毎回確認",
     approvalAutoAllow: "常に許可",
+    secretStorageTitle: "キー保管方式",
+    secretStorageSub: "既定のローカル暗号化ボールトはポップアップなしで安全に保管",
+    secretLocalEncrypted: "ローカル暗号化 (推奨)",
+    secretSystemKeychain: "システムキーチェーン",
     blacklistTitle: "プライバシー保護対象",
     blacklistPlaceholder: "アプリ名 (例: 1Password)",
     add: "追加",
